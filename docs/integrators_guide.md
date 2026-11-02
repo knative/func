@@ -58,3 +58,16 @@ to consume the topic and deliver each record to the function as a CloudEvent. Se
 [Kafka functions](kafka-functions/README.md) for the concepts, configuration, and
 guides, and [`run.kafka`](reference/func_yaml.md#runkafka) for the full schema.
 
+On a local run (`Client.Run`), the client starts the Kafka runtime next to the
+function only if it was given the command that runs it, with
+`functions.WithKafkaRuntime(command...)`. Without one, the function runs but
+receives no records, and `Run` prints a warning; this applies to Go functions
+too, which no longer consume the topic in-process when run locally. The func CLI
+passes its own executable with its hidden `kafka-runtime` command
+(`cmd.NewKafkaRuntimeCmd`), which an integrator can add to its own command tree
+and pass the same way; kn gets it by embedding func's root command.
+Alternatively, pass an `fkafka-runtime` binary built from
+`knative.dev/func-adapter-kafka/cmd/fkafka-runtime`, which, unlike the hidden
+command, does not leave the consumer group cleanly if the integrating process is
+killed.
+
