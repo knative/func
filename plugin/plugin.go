@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
-	"strings"
 	"syscall"
 
 	"knative.dev/client/pkg/plugin"
@@ -35,17 +34,8 @@ func (f *funcPlugin) Execute(args []string) error {
 		cancel()
 	}()
 
-	version := cmd.Version{}
-
 	info, _ := debug.ReadBuildInfo()
-	for _, dep := range info.Deps {
-		if strings.Contains(dep.Path, "knative.dev/func") {
-			version.Vers = dep.Version
-			version.Hash = dep.Sum
-		}
-	}
-
-	rootCmd := cmd.NewRootCmd(cmd.RootCommandConfig{Name: "kn func", Version: version})
+	rootCmd := cmd.NewRootCmd(cmd.RootCommandConfig{Name: "kn func", Version: funcVersion(info)})
 
 	oldArgs := os.Args
 	defer (func() {
@@ -53,6 +43,24 @@ func (f *funcPlugin) Execute(args []string) error {
 	})()
 	os.Args = append([]string{"kn-func"}, args...)
 	return rootCmd.ExecuteContext(ctx)
+}
+
+// funcVersion returns the version of func that kn was built with: that of the
+// knative.dev/func module among the build's dependencies. Modules whose path
+// merely starts the same, such as knative.dev/func-adapter-kafka, which func
+// depends on itself, are not func.
+func funcVersion(info *debug.BuildInfo) cmd.Version {
+	version := cmd.Version{}
+	if info == nil {
+		return version
+	}
+	for _, dep := range info.Deps {
+		if dep.Path == "knative.dev/func" {
+			version.Vers = dep.Version
+			version.Hash = dep.Sum
+		}
+	}
+	return version
 }
 
 // Description for function subcommand visible in 'kn --help'

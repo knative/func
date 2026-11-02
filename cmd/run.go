@@ -200,6 +200,14 @@ func runRun(cmd *cobra.Command, newClient ClientFactory) (err error) {
 	if cfg.StartTimeout != 0 {
 		clientOptions = append(clientOptions, fn.WithStartTimeout(cfg.StartTimeout))
 	}
+	// The Kafka runtime started next to a function consuming from run.kafka.
+	// Without one (the func executable cannot be located), the run warns that
+	// the function will receive no records; for such a function, say why.
+	if kafkaRuntime, err := kafkaRuntimeCommand(cmd.Root()); err == nil {
+		clientOptions = append(clientOptions, fn.WithKafkaRuntime(kafkaRuntime...))
+	} else if f.Run.Kafka != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
+	}
 
 	client, done := newClient(ClientConfig{Verbose: cfg.Verbose}, clientOptions...)
 	defer done()
@@ -266,8 +274,10 @@ func runRun(cmd *cobra.Command, newClient ClientFactory) (err error) {
 		return wrapRunError(err, cfg.Address)
 	}
 	defer func() {
-		if err = job.Stop(); err != nil {
-			fmt.Fprintf(cmd.OutOrStderr(), "Job stop error. %v", err)
+		// Not assigned to err: that would discard the runtime error that ended
+		// the run (see job.Errors below).
+		if stopErr := job.Stop(); stopErr != nil {
+			fmt.Fprintf(cmd.OutOrStderr(), "Job stop error. %v", stopErr)
 		}
 	}()
 
