@@ -54,15 +54,16 @@ func (s *Server) logsHandler(ctx context.Context, r *mcp.CallToolRequest, input 
 	// Unlike the CLI, the MCP tool does not fall back to the server's working
 	// directory: an agent has no meaningful cwd, so require an explicit target.
 	// Exactly one of Path or Name must be provided (same shape as describe/delete).
-	//
-	// NOTE: no further validation is performed here.  In particular
-	// 'namespace' is forwarded as given, including alongside 'path', where
-	// the CLI reads the namespace from the Function's own deploy identity and
-	// ignores the flag.  Rejecting that combination would be a rule this tool
-	// enforces and 'func logs' does not, which is a divergence between the two
-	// surfaces rather than a fix.
 	if (input.Path != nil && input.Name != nil) || (input.Path == nil && input.Name == nil) {
 		err = fmt.Errorf("exactly one of 'path' or 'name' must be provided")
+		return
+	}
+	// Validate: namespace only makes sense alongside 'name'. When reading the
+	// logs of a 'path', the Function's name and namespace are read from its
+	// own deploy identity (func.yaml); the CLI rejects a separate --namespace
+	// in that mode ("must also specify a name when specifying namespace").
+	if input.Path != nil && input.Namespace != nil {
+		err = fmt.Errorf("'namespace' is only valid with 'name'; when reading logs by 'path', the namespace is read from the Function's own deploy identity")
 		return
 	}
 	if input.Path != nil {
@@ -153,7 +154,7 @@ func trimPartialRune(s string) string {
 type LogsInput struct {
 	Path      *string `json:"path,omitempty"      jsonschema:"Absolute path to the Function project directory (mutually exclusive with name)"`
 	Name      *string `json:"name,omitempty"      jsonschema:"Name of the deployed Function to fetch logs for (mutually exclusive with path)"`
-	Namespace *string `json:"namespace,omitempty" jsonschema:"Kubernetes namespace of the Function (default: current namespace). Applies when identifying the Function by 'name'; in 'path' mode the namespace is read from the Function's own deploy identity in func.yaml and this has no effect, as in the CLI"`
+	Namespace *string `json:"namespace,omitempty" jsonschema:"Kubernetes namespace of the Function (default: current namespace). Only valid with 'name': in 'path' mode the namespace is read from the Function's own deploy identity in func.yaml"`
 	Since     *string `json:"since,omitempty"     jsonschema:"Return logs newer than a relative duration such as 30s, 5m, or 2h (default: all retained logs, subject to tail)"`
 	Tail      *int    `json:"tail,omitempty"      jsonschema:"Number of most recent log lines to return per pod (default: 1000; a negative value means unlimited, as in the CLI). Lower it, or add 'since', to bound a large or unknown log volume further"`
 	Verbose   *bool   `json:"verbose,omitempty"   jsonschema:"Enable verbose logging output. Note this is written to the same stream as the notices returned in 'warnings'"`
@@ -178,6 +179,11 @@ func (i LogsInput) Args() []string {
 		tail = *i.Tail
 	}
 	args = append(args, "--tail", strconv.Itoa(tail))
+
+	// Always the Function's own container, which the tool documents as the
+	// only one it reads: FUNC_CONTAINER in the server's environment would
+	// otherwise choose another.
+	args = append(args, "--container", "user-container")
 
 	args = appendBoolFlag(args, "--verbose", i.Verbose)
 	return args
