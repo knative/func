@@ -42,7 +42,7 @@ concurrency:
 
 # Global version definitions
 env:
-  PYTHON_VERSION: "3.11"
+  PYTHON_VERSION: "3.11" # Keep middleware-e2e.yaml's Python the same
   NODE_VERSION: "20"
   JAVA_VERSION: "21"
   JAVA_DISTRIBUTION: "temurin"
