@@ -867,7 +867,7 @@ keda() {
   apply_url "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}.yaml" --server-side
   apply_url "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}-core.yaml" --server-side
   echo "Waiting for Keda to become ready"
-  $KUBECTL wait deployment --all --timeout=-1s --for=condition=Available --namespace keda
+  $KUBECTL wait deployment --all --timeout=10m --for=condition=Available --namespace keda
 
   $KUBECTL get pod -n keda
   echo "${green}✅ Keda${reset}"
@@ -891,7 +891,7 @@ keda_http_addon() {
     apply_url "${addon_url}" --server-side
   fi
   echo "Waiting for Keda HTTP add-on to become ready"
-  $KUBECTL wait deployment --all --timeout=-1s --for=condition=Available --namespace keda
+  $KUBECTL wait deployment --all --timeout=10m --for=condition=Available --namespace keda
 
   $KUBECTL get pod -n keda
   echo "${green}✅ Keda HTTP add-on${reset}"
