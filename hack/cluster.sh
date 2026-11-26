@@ -213,7 +213,7 @@ serving() {
   apply_url "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-core.yaml"
 
   sleep 2
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=5m
+  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=10m
 
   $KUBECTL get pod -A
   echo "${green}✅ Knative Serving${reset}"
@@ -381,17 +381,17 @@ eventing() {
   # Core
   apply_url "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-core.yaml"
   sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
+  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=10m
 
   # Channel
   apply_url "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/in-memory-channel.yaml"
   sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
+  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=10m
 
   # Broker
   apply_url "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/mt-channel-broker.yaml"
   sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
+  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=10m
 
   local -r broker_host="${FUNC_E2E_BROKER_HOST:-broker.localtest.me}"
   echo "Exposing broker at ${broker_host}"
@@ -496,7 +496,7 @@ data:
     help: "https://kind.sigs.k8s.io/docs/user/local-registry/"
 EOF
 
-  $KUBECTL wait --for=condition=Available deployment/registry -n default --timeout=5m
+  $KUBECTL wait --for=condition=Available deployment/registry -n default --timeout=10m
   echo "${green}✅ Registry${reset}"
 }
 
@@ -558,9 +558,12 @@ dapr_runtime() {
     dapr_flags="--image-registry=ghcr.io/dapr --log-as-json"
   fi
 
-  # Install Dapr Runtime
+  # Install Dapr Runtime. With the dashboard version given, dapr makes no
+  # GitHub API call to find the newest one, which GitHub refuses at times
+  # without a token.
   # shellcheck disable=SC2086
-  $DAPR init ${dapr_flags} --kubernetes --wait
+  $DAPR init ${dapr_flags} --kubernetes --wait --timeout 600 \
+    --dashboard-version "${dapr_dashboard_version}"
 
   # Enalble Redis Persistence and Pub/Sub
   #
@@ -670,8 +673,8 @@ tekton() {
 
   apply_url "https://storage.googleapis.com/tekton-releases/pipeline/${tekton_release}/release.yaml"
   sleep 10
-  $KUBECTL wait pod --for=condition=Ready --timeout=180s -n tekton-pipelines -l "app=tekton-pipelines-controller"
-  $KUBECTL wait pod --for=condition=Ready --timeout=180s -n tekton-pipelines -l "app=tekton-pipelines-webhook"
+  $KUBECTL wait pod --for=condition=Ready --timeout=10m -n tekton-pipelines -l "app=tekton-pipelines-controller"
+  $KUBECTL wait pod --for=condition=Ready --timeout=10m -n tekton-pipelines -l "app=tekton-pipelines-webhook"
   sleep 10
 
   # Grant permissions for Knative resources (services, routes, etc.)
@@ -723,7 +726,7 @@ pac() {
   # Install Pipelines as Code
   apply_url "https://raw.githubusercontent.com/openshift-pipelines/pipelines-as-code/release-${pac_version}/release.k8s.yaml"
   sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n pipelines-as-code --timeout=5m
+  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n pipelines-as-code --timeout=10m
 
   # Install ingress for the PaC controller. This is used by VCS Webhooks.
   $KUBECTL apply -f - << EOF
@@ -849,8 +852,10 @@ EOF
   }
 }
 EOF
-  sleep 1
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n kube-system --timeout=15s
+  # The deployment patch restarts coredns. Wait for that rollout, as
+  # pkg/cluster does: a wait on every kube-system pod raced with the old
+  # coredns pods as they went away.
+  $KUBECTL rollout status deployment/coredns -n kube-system --timeout=2m
 
   echo "${green}✅ Magic DNS${reset}"
 }
@@ -1006,7 +1011,7 @@ func_operator() {
 
   apply_url "https://github.com/functions-dev/func-operator/releases/download/${func_operator_version}/func-operator.yaml" --server-side
   sleep 5
-  $KUBECTL wait deployment --all --timeout=5m --for=condition=Available --namespace func-operator-system
+  $KUBECTL wait deployment --all --timeout=10m --for=condition=Available --namespace func-operator-system
 
   $KUBECTL get pod -n func-operator-system
   echo "${green}✅ Func Operator${reset}"
