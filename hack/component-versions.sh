@@ -20,4 +20,5 @@ set_versions() {
 	keda_http_addon_version="v0.12.0"
 	func_operator_version="v0.4.1"
 	strimzi_version="1.3.0"
+	dapr_dashboard_version="0.15.0"
 }

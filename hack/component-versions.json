@@ -4,6 +4,9 @@
 		"owner": "knative-extensions",
 		"repo": "net-contour"
 	},
+	"DaprDashboard": {
+		"version": "0.15.0"
+	},
 	"Eventing": {
 		"version": "v1.24.1",
 		"owner": "knative",
