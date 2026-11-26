@@ -28,7 +28,7 @@ jobs:
         run: |
           echo "KUBECONFIG=${{ github.workspace }}/hack/bin/kubeconfig.yaml" >> "$GITHUB_ENV"
           echo "PATH=${{ github.workspace }}/hack/bin:$PATH" >> "$GITHUB_ENV"
-          echo "FUNC_ALLOCATE_RETRIES=5" >> "$GITHUB_ENV"
+          echo "FUNC_CLUSTER_RETRIES=2" >> "$GITHUB_ENV"
       - name: Disable CLRF conversion
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v5

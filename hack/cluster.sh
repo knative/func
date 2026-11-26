@@ -27,6 +27,7 @@ source "$(cd "$(dirname "$0")" && pwd)/component-versions.sh"
 main() {
   local max_attempts="${FUNC_CLUSTER_RETRIES:-1}"
   local attempt=0
+  local rc
 
   if [ "$max_attempts" -gt 1 ]; then
     echo "${blue}Cluster allocation will retry up to ${max_attempts} time(s)${reset}"
@@ -40,26 +41,33 @@ main() {
       echo "${blue}------------------ Attempt $attempt ------------------${reset}"
     fi
 
-    if allocate_cluster; then
+    # Run the attempt in a subshell with errexit on, so that the first
+    # command that fails ends it. Do not call allocate_cluster as an if
+    # condition or in a && or || list: bash turns errexit off inside it
+    # there, and every failed command would be ignored.
+    set +o errexit
+    ( set -o errexit; allocate_cluster )
+    rc=$?
+    set -o errexit
+
+    if [ "$rc" -eq 0 ]; then
       if [ "$max_attempts" -gt 1 ]; then
         echo "${green}------------------ Success! Cluster allocated ------------------${reset}"
       fi
       return 0
     fi
 
-    if [ "$max_attempts" -gt 1 ]; then
-      echo "${red}------------------ Allocation failed, cleaning up... ------------------${reset}"
-    fi
-
-    # Clean up the failed attempt
-    local script_dir="$(cd "$(dirname "$0")" && pwd)"
-    if [ -x "${script_dir}/delete.sh" ]; then
-      "${script_dir}/delete.sh" || true
-    fi
-
+    # Delete the failed cluster only when another attempt follows. The last
+    # one stays, for the logs CI dumps after a failure and for debugging.
     if [ "$attempt" -lt "$max_attempts" ]; then
-      echo "${yellow}------------------ Sleeping for 5 minutes before retry ------------------${reset}"
-      sleep 300
+      echo "${red}------------------ Allocation failed, cleaning up... ------------------${reset}"
+      local script_dir
+      script_dir="$(cd "$(dirname "$0")" && pwd)"
+      if [ -x "${script_dir}/delete.sh" ]; then
+        "${script_dir}/delete.sh" || true
+      fi
+      echo "${yellow}------------------ Sleeping for 30 seconds before retry ------------------${reset}"
+      sleep 30
     fi
   done
 
@@ -89,11 +97,14 @@ allocate_cluster() {
   # Each core component is opt-out (default on). A focused job can skip the ones
   # it does not need to free the single kind node's scarce CPU/memory -- e.g. the
   # slim Kafka integration job installs only KEDA + Kafka + the registry mirror.
+  # The steps of a stream run as a list, (a; b), not as a && b: bash turns
+  # errexit off in every command of a && list but the last, so a failed
+  # step there would not stop the stream.
   if [ "${FUNC_CLUSTER_SERVING:-true}" = "true" ]; then
-    ( set -o pipefail; (serving && dns && networking) 2>&1 | sed  -e 's/^/svr /')&
+    ( set -o pipefail; (serving; dns; networking) 2>&1 | sed  -e 's/^/svr /')&
   fi
   if [ "${FUNC_CLUSTER_EVENTING:-true}" = "true" ]; then
-    ( set -o pipefail; (eventing && namespace) 2>&1 | sed  -e 's/^/evt /')&
+    ( set -o pipefail; (eventing; namespace) 2>&1 | sed  -e 's/^/evt /')&
   fi
   # The in-cluster registry backs the containerd localhost:5000 mirror (via
   # hostPort), so most jobs need it even when they do not build images.
@@ -104,13 +115,13 @@ allocate_cluster() {
     ( set -o pipefail; dapr_runtime 2>&1 | sed  -e 's/^/dpr /')&
   fi
   if [ "${FUNC_CLUSTER_TEKTON:-true}" = "true" ]; then
-    ( set -o pipefail; (tekton && pac) 2>&1 | sed  -e 's/^/tkt /')&
+    ( set -o pipefail; (tekton; pac) 2>&1 | sed  -e 's/^/tkt /')&
   fi
   # KEDA is opt-out (default on). Skipped when FUNC_CLUSTER_KEDA=false to free
   # CPU reservation for jobs that don't use it (e.g. Core/Metadata/Remote e2e).
   # FUNC_CLUSTER_KEDA is the same env var bound by `func cluster create --keda`.
   if [ "${FUNC_CLUSTER_KEDA:-true}" = "true" ]; then
-    ( set -o pipefail; (keda && keda_http_addon) 2>&1 | sed  -e 's/^/keda /')&
+    ( set -o pipefail; (keda; keda_http_addon) 2>&1 | sed  -e 's/^/keda /')&
   fi
   # Kafka (Strimzi) is opt-in (default off); only the integration-tests job needs
   # a real broker to exercise run.kafka end to end. Installing it everywhere would
@@ -122,10 +133,16 @@ allocate_cluster() {
     ( set -o pipefail; func_operator 2>&1 | sed  -e 's/^/fop /')&
   fi
 
-  local job
+  # Wait for every install before failing, so that none from a failed
+  # attempt runs on into the next attempt's cluster.
+  local job failed=0
   for job in $(jobs -p); do
-    wait "$job"
+    wait "$job" || failed=1
   done
+  if [ "$failed" -ne 0 ]; then
+    echo "${red}Cluster configuration failed, see the errors above${reset}"
+    return 1
+  fi
 
   # Magic DNS only matters for in-cluster resolution of *.localtest.me (knative
   # routes); it is a serving concern, so skip it when serving is not installed.
@@ -362,7 +379,7 @@ networking() {
   $KUBECTL patch -n knative-serving cm/config-network --patch '{"data":{"domain-template":"{{.Name}}-{{.Namespace}}-ksvc.{{.Domain}}"}}'
 
   echo "Patching contour to prefer duals-tack"
-  kubectl patch -n contour-external svc/envoy --type merge --patch '{"spec":{"ipFamilyPolicy":"PreferDualStack"}}'
+  $KUBECTL patch -n contour-external svc/envoy --type merge --patch '{"spec":{"ipFamilyPolicy":"PreferDualStack"}}'
 
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n contour-external --timeout=10m
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=10m
@@ -792,7 +809,7 @@ localtest.me.            IN      AAAA    ${cluster_node_addr6}\n\
   coredns_ip="$($KUBECTL get pods -n kube-system -l k8s-app=kube-dns -o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)"
   if [[ "$coredns_ip" == *":"* ]] && [[ -n "$cluster_node_addr6" ]] && ! echo "$node_resolv" | grep -qE 'nameserver\s+[0-9a-fA-F]*:'; then
     local ipv4_ns
-    ipv4_ns="$(echo "$node_resolv" | grep -oP 'nameserver\s+\K[0-9.]+' | head -1)"
+    ipv4_ns="$(echo "$node_resolv" | grep -oP 'nameserver\s+\K[0-9.]+' | head -1 || true)"
     if [[ -n "$ipv4_ns" ]]; then
       echo "Node has no IPv6 nameservers — proxying DNS via socat (${cluster_node_addr6} → ${ipv4_ns})"
       $CONTAINER_ENGINE exec func-control-plane bash -c "
