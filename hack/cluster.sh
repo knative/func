@@ -205,12 +205,12 @@ serving() {
   echo "${blue}Installing Serving${reset}"
   echo "Version: ${knative_serving_version}"
 
-  $KUBECTL apply --filename "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-crds.yaml"
+  fetch "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-crds.yaml" | $KUBECTL apply -f -
 
   sleep 2
   $KUBECTL wait --for=condition=Established --all crd --timeout=5m
 
-  curl -L -s "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-core.yaml" | $KUBECTL apply -f -
+  fetch "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-core.yaml" | $KUBECTL apply -f -
 
   sleep 2
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=5m
@@ -253,7 +253,7 @@ arr2yaml() {
 
 loadbalancer() {
   echo "${blue}Installing Load Balancer (Metallb)${reset}"
-  $KUBECTL apply -f "https://raw.githubusercontent.com/metallb/metallb/v0.13.7/config/manifests/metallb-native.yaml"
+  fetch "https://raw.githubusercontent.com/metallb/metallb/v0.13.7/config/manifests/metallb-native.yaml" | $KUBECTL apply -f -
   sleep 5
   $KUBECTL wait --namespace metallb-system \
     --for=condition=ready pod \
@@ -314,7 +314,7 @@ networking() {
   echo "Version: ${contour_version}"
 
   echo "Installing a configured Contour."
-  curl -sSL "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/contour.yaml" \
+  fetch "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/contour.yaml" \
     | $YQ '(select(.kind == "Deployment" and .metadata.name == "contour").spec.template.spec.containers[0].args[] | select(. == "--xds-address=0.0.0.0")) = "--xds-address=::"' \
     | $YQ '(select(.kind == "Deployment" and .metadata.name == "contour").spec.template.spec.containers[0].args)
           += ["--envoy-service-http-address=::", "--envoy-service-https-address=::", "--stats-address=::"]' \
@@ -324,7 +324,7 @@ networking() {
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n contour-external --timeout=10m
 
   echo "Installing the Knative Contour controller."
-  $KUBECTL apply -f "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/net-contour.yaml"
+  fetch "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/net-contour.yaml" | $KUBECTL apply -f -
   sleep 5
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=10m
 
@@ -350,22 +350,22 @@ eventing() {
   echo "Version: ${knative_eventing_version}"
 
   # CRDs
-  $KUBECTL apply -f "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-crds.yaml"
+  fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-crds.yaml" | $KUBECTL apply -f -
   sleep 5
   $KUBECTL wait --for=condition=Established --all crd --timeout=5m
 
   # Core
-  curl -L -s "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-core.yaml" | $KUBECTL apply -f -
+  fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-core.yaml" | $KUBECTL apply -f -
   sleep 5
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
 
   # Channel
-  curl -L -s "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/in-memory-channel.yaml" | $KUBECTL apply -f -
+  fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/in-memory-channel.yaml" | $KUBECTL apply -f -
   sleep 5
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
 
   # Broker
-  curl -L -s "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/mt-channel-broker.yaml" | $KUBECTL apply -f -
+  fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/mt-channel-broker.yaml" | $KUBECTL apply -f -
   sleep 5
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
 
@@ -644,7 +644,7 @@ tekton() {
   tekton_release="previous/${tekton_version}"
   namespace="${NAMESPACE:-default}"
 
-  $KUBECTL apply -f "https://storage.googleapis.com/tekton-releases/pipeline/${tekton_release}/release.yaml"
+  fetch "https://storage.googleapis.com/tekton-releases/pipeline/${tekton_release}/release.yaml" | $KUBECTL apply -f -
   sleep 10
   $KUBECTL wait pod --for=condition=Ready --timeout=180s -n tekton-pipelines -l "app=tekton-pipelines-controller"
   $KUBECTL wait pod --for=condition=Ready --timeout=180s -n tekton-pipelines -l "app=tekton-pipelines-webhook"
@@ -697,7 +697,7 @@ pac() {
   local -r pac_ctr_host="${FUNC_INT_PAC_HOST:-pac-ctr.localtest.me}"
 
   # Install Pipelines as Code
-  $KUBECTL apply -f "https://raw.githubusercontent.com/openshift-pipelines/pipelines-as-code/release-${pac_version}/release.k8s.yaml"
+  fetch "https://raw.githubusercontent.com/openshift-pipelines/pipelines-as-code/release-${pac_version}/release.k8s.yaml" | $KUBECTL apply -f -
   sleep 5
   $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n pipelines-as-code --timeout=5m
 
@@ -835,8 +835,8 @@ keda() {
   echo "${blue}Installing Keda${reset}"
   echo "Version: ${keda_version}"
 
-  $KUBECTL apply --server-side -f "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}.yaml"
-  $KUBECTL apply --server-side -f "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}-core.yaml"
+  fetch "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}.yaml" | $KUBECTL apply --server-side -f -
+  fetch "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}-core.yaml" | $KUBECTL apply --server-side -f -
   echo "Waiting for Keda to become ready"
   $KUBECTL wait deployment --all --timeout=-1s --for=condition=Available --namespace keda
 
@@ -851,15 +851,15 @@ keda_http_addon() {
   local crds_url="https://github.com/kedacore/http-add-on/releases/download/${keda_http_addon_version}/keda-add-ons-http-${keda_http_addon_version:1}-crds.yaml"
   local addon_url="https://github.com/kedacore/http-add-on/releases/download/${keda_http_addon_version}/keda-add-ons-http-${keda_http_addon_version:1}.yaml"
 
-  $KUBECTL apply --server-side -f "${crds_url}"
+  fetch "${crds_url}" | $KUBECTL apply --server-side -f -
   if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
     echo "Installing Keda HTTP add-on with single-replica settings for CI."
-    curl -fsSL "${addon_url}" \
+    fetch "${addon_url}" \
       | $YQ '(select(.kind == "Deployment" and (.metadata.name == "keda-add-ons-http-interceptor" or .metadata.name == "keda-add-ons-http-scaler")).spec.replicas) = 1' \
       | $YQ '(select(.kind == "ScaledObject" and .metadata.name == "keda-add-ons-http-interceptor").spec.minReplicaCount) = 1' \
       | $KUBECTL apply --server-side -f -
   else
-    $KUBECTL apply --server-side -f "${addon_url}"
+    fetch "${addon_url}" | $KUBECTL apply --server-side -f -
   fi
   echo "Waiting for Keda HTTP add-on to become ready"
   $KUBECTL wait deployment --all --timeout=-1s --for=condition=Available --namespace keda
@@ -879,7 +879,7 @@ kafka() {
   # operator watches its own namespace (STRIMZI_NAMESPACE via fieldRef), which is
   # where the Kafka CR below is created.
   local operator_url="https://github.com/strimzi/strimzi-kafka-operator/releases/download/${strimzi_version}/strimzi-cluster-operator-${strimzi_version}.yaml"
-  curl -sL "${operator_url}" | sed 's/namespace: myproject/namespace: kafka/' | $KUBECTL apply --server-side -n kafka -f -
+  fetch "${operator_url}" | sed 's/namespace: myproject/namespace: kafka/' | $KUBECTL apply --server-side -n kafka -f -
   echo "Waiting for the Strimzi cluster operator to become ready"
   $KUBECTL wait deployment/strimzi-cluster-operator --timeout=300s --for=condition=Available --namespace kafka
 
@@ -980,7 +980,7 @@ func_operator() {
   echo "${blue}Installing Func Operator${reset}"
   echo "Version: ${func_operator_version}"
 
-  $KUBECTL apply --server-side -f "https://github.com/functions-dev/func-operator/releases/download/${func_operator_version}/func-operator.yaml"
+  fetch "https://github.com/functions-dev/func-operator/releases/download/${func_operator_version}/func-operator.yaml" | $KUBECTL apply --server-side -f -
   sleep 5
   $KUBECTL wait deployment --all --timeout=5m --for=condition=Available --namespace func-operator-system
 
