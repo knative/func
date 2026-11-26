@@ -75,11 +75,12 @@ func allocateCluster(ctx context.Context, cfg ClusterConfig, out io.Writer) (err
 	}
 
 	// Phase 2: Parallel component installation
-	// Mirrors hack/cluster.sh: (serving && dns && networking) || registry || …
-	// in parallel. Shell always installs Serving; Go allows --serving=false
-	// (e.g. future KEDA-only). Registry Ingress needs Contour (contour-external)
-	// for host access to registry.localtest.me — when Serving is off we still
-	// install Contour on the reg path so the Ingress is not inert.
+	// Mirrors hack/cluster.sh, which runs serving, dns and networking as one
+	// stream and registry, eventing and the rest as others, in parallel; each
+	// stream stops at its first failure. Registry Ingress needs Contour
+	// (contour-external) for host access to registry.localtest.me: when
+	// Serving is off we still install Contour on the reg path so the Ingress
+	// is not inert.
 	status(out, "Beginning Cluster Configuration")
 	fmt.Fprintln(out, "Tasks will be executed in parallel.  Logs will be prefixed:")
 	if cfg.Serving {

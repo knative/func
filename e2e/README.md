@@ -190,7 +190,7 @@ generated GitHub Actions workflows using `act`. Requires `act` to be
 installed (via `hack/binaries.sh`). Defaults to "false".
 
 `FUNC_CLUSTER_RETRIES`: controls the number of retry attempts for cluster
-allocation. Defaults to "1" (no retries). Set to a higher value (e.g., "5")
+allocation. Defaults to "1" (no retries). Set to a higher value (e.g., "2")
 for environments with flaky cluster setup. Used by the cluster.sh script.
 
 `FUNC_INT_TEKTON_ENABLED`: enables Tekton-specific tests. Set to "1" to include
