@@ -298,19 +298,16 @@ func (n *Pusher) push(ctx context.Context, f fn.Function, credentials oci.Creden
 	}
 
 	progressChannel := make(chan v1.Update, 1024)
-	errChan := make(chan error)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		defer fmt.Fprint(output, "\n")
 
 		for progress := range progressChannel {
-			if progress.Error != nil {
-				errChan <- progress.Error
-				return
+			if progress.Error == nil && progress.Total > 0 {
+				fmt.Fprintf(output, "\rprogress: %d%%", progress.Complete*100/progress.Total)
 			}
-			fmt.Fprintf(output, "\rprogress: %d%%", progress.Complete*100/progress.Total)
 		}
-
-		errChan <- nil
 	}()
 
 	err = remote.Write(ref, img,
@@ -319,10 +316,8 @@ func (n *Pusher) push(ctx context.Context, f fn.Function, credentials oci.Creden
 		remote.WithTransport(n.transport),
 		remote.WithJobs(1),
 		remote.WithContext(ctx))
-	if err != nil {
-		return "", err
-	}
-	err = <-errChan
+	// remote.Write reports its error and closes the progress channel.
+	<-done
 	if err != nil {
 		return "", err
 	}
