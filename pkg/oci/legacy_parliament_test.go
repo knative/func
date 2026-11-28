@@ -37,9 +37,14 @@ func TestNonLegacyPythonNotRejected(t *testing.T) {
 	}
 	f := fn.Function{Root: root, Runtime: "python"}
 
-	err := NewBuilder("host", false).Build(context.Background(), f, nil)
-	if errors.Is(err, ErrLegacyParliamentHost) || errors.Is(err, fn.ErrUnsupportedLegacyPython) {
-		t.Fatal("modern python function must not be rejected as legacy")
+	want := errors.New("reached language build")
+	impl := NewTestLanguageBuilder()
+	impl.WriteSharedFn = func(buildJob) ([]imageLayer, error) { return nil, want }
+	builder := NewBuilder("host", false)
+	builder.impl = impl
+
+	if err := builder.Build(t.Context(), f, nil); !errors.Is(err, want) {
+		t.Fatalf("Build() = %v, want %v", err, want)
 	}
 }
 
