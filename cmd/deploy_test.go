@@ -3481,3 +3481,73 @@ func TestDeploy_ExposeRouteUnreachableClusterIsNotAPlatformClaim(t *testing.T) {
 		t.Errorf("expected the refusal to name the real reason, got:\n%v", err)
 	}
 }
+
+// TestDeploy_CredentialsValidation ensures that registry credential flags are validated.
+func TestDeploy_CredentialsValidation(t *testing.T) {
+	testCredentialsValidation(NewDeployCmd, t)
+}
+
+func testCredentialsValidation(cmdFn commandConstructor, t *testing.T) {
+	t.Helper()
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	root := FromTempDirectory(t)
+
+	f := fn.Function{
+		Root:     root,
+		Name:     "myfunc",
+		Runtime:  "go",
+		Registry: "example.com/alice",
+	}
+	if _, err := fn.New().Init(f); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name        string
+		args        []string
+		expectedErr string
+	}{
+		{
+			name:        "username without password",
+			args:        []string{"--username=user"},
+			expectedErr: "--username and --password must be provided together",
+		},
+		{
+			name:        "password without username",
+			args:        []string{"--password=pass"},
+			expectedErr: "--username and --password must be provided together",
+		},
+		{
+			name:        "token with username",
+			args:        []string{"--token=tok", "--username=user"},
+			expectedErr: "--token cannot be combined with --username or --password",
+		},
+		{
+			name:        "token with password",
+			args:        []string{"--token=tok", "--password=pass"},
+			expectedErr: "--token cannot be combined with --username or --password",
+		},
+		{
+			name:        "token with username and password",
+			args:        []string{"--token=tok", "--username=user", "--password=pass"},
+			expectedErr: "--token cannot be combined with --username or --password",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			cmd := cmdFn(NewTestClient(fn.WithRegistry(TestRegistry), fn.WithDeployer(mock.NewDeployer())))
+			cmd.SetArgs(tt.args)
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if !strings.Contains(err.Error(), tt.expectedErr) {
+				t.Errorf("expected error containing %q, got %q", tt.expectedErr, err.Error())
+			}
+		})
+	}
+}

@@ -423,6 +423,15 @@ func (c buildConfig) Validate(cmd *cobra.Command) (err error) {
 	// BaseImage is only supported with the host builder
 	if c.BaseImage != "" && c.Builder != "host" {
 		err = errors.New("only host builds support specifying the base image")
+		return
+	}
+
+	// Validate registry authentication flags
+	if c.Token != "" && (c.Username != "" || c.Password != "") {
+		return fn.ErrConflictingCredentials
+	}
+	if (c.Username != "" && c.Password == "") || (c.Username == "" && c.Password != "") {
+		return fn.ErrMismatchedCredentials
 	}
 	return
 }

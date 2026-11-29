@@ -152,3 +152,8 @@ func TestBuild_Push(t *testing.T) {
 		t.Fatal("push should not be invoked on a failed build")
 	}
 }
+
+// TestBuild_CredentialsValidation ensures that registry credential flags are validated.
+func TestBuild_CredentialsValidation(t *testing.T) {
+	testCredentialsValidation(NewBuildCmd, t)
+}
