@@ -6,12 +6,15 @@ import (
 
 func Test_validateVolumes(t *testing.T) {
 
-	path := "path"
-	path2 := "path2"
-	path3 := "path3"
-	path4 := "path4"
+	path := "/path"
+	path2 := "/path2"
+	path3 := "/path3"
+	path4 := "/path4"
 	pathSlash := "/path/"
 	pathNoSlash := "/path"
+	relPath := "relative/path"
+	emptyPath := ""
+	rootPath := "/"
 	secret := "secret"
 	secret2 := "secret2"
 	cm := "configMap"
@@ -213,6 +216,36 @@ func Test_validateVolumes(t *testing.T) {
 				{
 					Secret: &secret2,
 					Path:   &pathSlash,
+				},
+			},
+			1,
+		},
+		{
+			"incorrect entry - relative volume path",
+			[]Volume{
+				{
+					Secret: &secret,
+					Path:   &relPath,
+				},
+			},
+			1,
+		},
+		{
+			"incorrect entry - empty volume path",
+			[]Volume{
+				{
+					Secret: &secret,
+					Path:   &emptyPath,
+				},
+			},
+			1,
+		},
+		{
+			"incorrect entry - root '/' volume path",
+			[]Volume{
+				{
+					Secret: &secret,
+					Path:   &rootPath,
 				},
 			},
 			1,

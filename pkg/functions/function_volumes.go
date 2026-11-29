@@ -126,6 +126,10 @@ func validateVolumes(volumes []Volume) (errors []string) {
 
 		if vol.Path == nil {
 			errors = append(errors, fmt.Sprintf("volume entry #%d (%s) is missing path field", i, vol))
+		} else if *vol.Path == "" || !path.IsAbs(*vol.Path) {
+			errors = append(errors, fmt.Sprintf("volume entry #%d (%s) has invalid path %q: must be an absolute path starting with '/'", i, vol, *vol.Path))
+		} else if path.Clean(*vol.Path) == "/" {
+			errors = append(errors, fmt.Sprintf("volume entry #%d (%s) has invalid path %q: mount path cannot be root '/'", i, vol, *vol.Path))
 		}
 	}
 

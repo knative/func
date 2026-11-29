@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/AlecAivazis/survey/v2"
@@ -239,12 +240,16 @@ func runAddVolumesPrompt(ctx context.Context, f fn.Function) (err error) {
 
 	// SECTION - specify mount Path of the Volume
 
-	path := ""
+	mountPathStr := ""
 	err = survey.AskOne(&survey.Input{
 		Message: fmt.Sprintf("Please specify the path where the %s should be mounted:", selectedOption),
-	}, &path, survey.WithValidator(func(val interface{}) error {
-		if str, ok := val.(string); !ok || len(str) <= 0 || !strings.HasPrefix(str, "/") {
+	}, &mountPathStr, survey.WithValidator(func(val interface{}) error {
+		str, ok := val.(string)
+		if !ok || len(str) <= 0 || !strings.HasPrefix(str, "/") {
 			return fmt.Errorf("the input must be non-empty absolute path")
+		}
+		if path.Clean(str) == "/" {
+			return fmt.Errorf("mount path cannot be root '/'")
 		}
 		return nil
 	}))
@@ -265,7 +270,7 @@ func runAddVolumesPrompt(ctx context.Context, f fn.Function) (err error) {
 	}
 
 	// we have all necessary information -> let's store the new Volume
-	newVolume := fn.Volume{Path: &path}
+	newVolume := fn.Volume{Path: &mountPathStr}
 	switch selectedOption {
 	case optionConfigMap:
 		newVolume.ConfigMap = &selectedResource
@@ -350,6 +355,9 @@ func runAddVolume(cmd *cobra.Command, f fn.Function) error {
 	if !strings.HasPrefix(mountPath, "/") {
 		return fmt.Errorf("mount path must be an absolute path (start with /)")
 	}
+	if path.Clean(mountPath) == "/" {
+		return fmt.Errorf("mount path cannot be root '/'")
+	}
 
 	// Create the volume based on type
 	newVolume := fn.Volume{Path: &mountPath}
@@ -407,6 +415,9 @@ func runAddVolume(cmd *cobra.Command, f fn.Function) error {
 func runRemoveVolume(cmd *cobra.Command, f fn.Function, mountPath string) error {
 	if !strings.HasPrefix(mountPath, "/") {
 		return fmt.Errorf("mount path must be an absolute path (start with /)")
+	}
+	if path.Clean(mountPath) == "/" {
+		return fmt.Errorf("mount path cannot be root '/'")
 	}
 
 	// Find and remove the volume with the specified path
