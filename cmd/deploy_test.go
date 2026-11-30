@@ -2756,21 +2756,24 @@ func TestDeploy_BuildCAFile(t *testing.T) {
 	testBuildCAFile(NewDeployCmd, t)
 }
 
-// TestDeploy_BuildCAFileRemote ensures that a build CA file given on a remote
-// (on-cluster) deploy is rejected, as the pipelines do not support it yet,
-// while one remembered in .func/local.yaml for local builds is ignored by the
-// remote deploy and kept for the next local build.
+// TestDeploy_BuildCAFileRemote ensures that a build CA file passed with
+// --build-cafile on a remote (on-cluster) deploy is rejected, as the pipelines
+// do not support it yet, while one remembered in .func/local.yaml or exported
+// as FUNC_BUILD_CAFILE for local builds is ignored by the remote deploy and
+// kept for the next local build, and an empty flag clears it.
 func TestDeploy_BuildCAFileRemote(t *testing.T) {
 	tests := []struct {
 		name       string
 		remembered string // value already in .func/local.yaml
 		env        string // FUNC_BUILD_CAFILE
 		args       []string
+		want       string // value in .func/local.yaml afterwards
 		wantErr    bool
 	}{
 		{name: "flag rejected", args: []string{"--build-cafile=ca.pem"}, wantErr: true},
-		{name: "env rejected", env: "ca.pem", wantErr: true},
-		{name: "remembered ignored", remembered: "ca.pem"},
+		{name: "env ignored", env: "ca.pem", want: "ca.pem"},
+		{name: "remembered ignored", remembered: "ca.pem", want: "ca.pem"},
+		{name: "empty flag clears remembered", remembered: "ca.pem", args: []string{"--build-cafile="}, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2804,7 +2807,7 @@ func TestDeploy_BuildCAFileRemote(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("a remembered CA file must not fail a remote deploy: %v", err)
+				t.Fatalf("a remembered or exported CA file must not fail a remote deploy: %v", err)
 			}
 			if !pipelinesProvider.RunInvoked {
 				t.Fatal("expected the pipeline to run")
@@ -2812,8 +2815,8 @@ func TestDeploy_BuildCAFileRemote(t *testing.T) {
 			if f, err = fn.NewFunction(root); err != nil {
 				t.Fatal(err)
 			}
-			if f.Local.BuildCAFile != tt.remembered {
-				t.Fatalf("expected the remembered CA file %q to be kept, got %q", tt.remembered, f.Local.BuildCAFile)
+			if f.Local.BuildCAFile != tt.want {
+				t.Fatalf("expected .func/local.yaml buildCAFile %q, got %q", tt.want, f.Local.BuildCAFile)
 			}
 		})
 	}

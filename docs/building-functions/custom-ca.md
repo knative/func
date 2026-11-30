@@ -15,6 +15,19 @@ The file is a PEM file with one or more CA certificates. A relative path is
 resolved against the function directory. The certificates are used at build
 time only and are not added to the function image.
 
+Keep the CA file outside the function directory if you can. A file inside it
+is part of the function's source: it is copied into the image with the rest of
+the source and may end up committed with it. If it has to live there, list it
+in the function's `.funcignore` (and `.gitignore`), for example:
+
+```
+# .funcignore
+corp-ca.pem
+```
+
+The build still trusts it, as `--build-cafile` reads the file directly and not
+from the source.
+
 The flag is supported by `func build`, `func deploy` and `func run`, with the
 pack builder only. It can also be set with `FUNC_BUILD_CAFILE`.
 
@@ -25,11 +38,14 @@ function's local settings, `.func/local.yaml`, and not in `func.yaml`. The
 `.func` directory is not committed, so other copies of the function (a
 colleague's checkout, CI, an on-cluster rebuild) are not affected.
 
-Builds that do not support it ignore the remembered value: a later
-`func deploy --remote` or a build with another builder works as usual. Giving
-`--build-cafile` (or `FUNC_BUILD_CAFILE`) on such a command is an error.
+Builds that do not support it ignore the remembered value, and also
+`FUNC_BUILD_CAFILE`, so you can export it in your shell profile for all your
+functions: a later `func deploy --remote` or a build with another builder
+works as usual. Passing a file with `--build-cafile` on such a command is an
+error.
 
-To stop using it, pass an empty value once: `func build --build-cafile=`.
+To stop using it, pass an empty value once, with any builder:
+`func build --build-cafile=`.
 
 ## How it works
 

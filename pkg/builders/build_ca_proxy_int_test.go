@@ -60,7 +60,12 @@ func TestInt_PackBuildCAFileRuntimes(t *testing.T) {
 		noCA       bool     // build without the CA file, expecting a failure
 		envs       []fn.Env // extra build envs
 		knownGap   string   // why the case cannot pass yet; it is skipped
+		// goModule builds a Go function importing a module from the Go
+		// module proxy instead of the runtime's http template, which has
+		// no dependencies to fetch.
+		goModule bool
 	}{
+		{name: "go", runtime: "go", registries: []string{"proxy.golang.org"}, goModule: true},
 		{
 			// Poetry uses its own CA bundle (certifi, through requests) and
 			// ignores SSL_CERT_DIR, where Paketo adds the CA; pip, which
@@ -87,7 +92,12 @@ func TestInt_PackBuildCAFileRuntimes(t *testing.T) {
 			}
 			// A proxy per case, so the counts only cover this build.
 			proxy := serveInterceptingProxy(t, ca, caKey)
-			f := newRuntimeFunction(t, tt.runtime, proxy.addr)
+			var f fn.Function
+			if tt.goModule {
+				f = newGoModuleFunction(t, proxy.addr, false)
+			} else {
+				f = newRuntimeFunction(t, tt.runtime, proxy.addr)
+			}
 			f.Build.Image = fmt.Sprintf("registry.localtest.me/%s-ca:test-%d", tt.name, time.Now().UnixNano())
 			f.Build.BuildEnvs = append(f.Build.BuildEnvs, tt.envs...)
 			if !tt.noCA {
@@ -150,7 +160,7 @@ func TestInt_PackBuildCAFileGit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			proxy := serveInterceptingProxy(t, ca, caKey)
-			f := newGitDepFunction(t, proxy.addr)
+			f := newGoModuleFunction(t, proxy.addr, true)
 			f.Build.Image = fmt.Sprintf("registry.localtest.me/go-gitdep:test-%s-%d", tt.name, time.Now().UnixNano())
 			f.Build.Builder = builders.Pack
 			f.Local.BuildCAFile = caFile
@@ -198,10 +208,11 @@ func newRuntimeFunction(t *testing.T, rt, proxyAddr string) fn.Function {
 	return f
 }
 
-// newGitDepFunction writes a Go function into a new directory which imports a
-// small public module fetched directly with git, and whose build sends its
-// HTTPS traffic through the proxy at proxyAddr.
-func newGitDepFunction(t *testing.T, proxyAddr string) fn.Function {
+// newGoModuleFunction writes a Go function into a new directory which imports
+// a small public module, and whose build sends its HTTPS traffic through the
+// proxy at proxyAddr. The module is fetched from the Go module proxy, or with
+// direct set, with git from its repository, as a private module is.
+func newGoModuleFunction(t *testing.T, proxyAddr string, direct bool) fn.Function {
 	t.Helper()
 	const (
 		dep        = "github.com/google/uuid"
@@ -212,7 +223,7 @@ func newGitDepFunction(t *testing.T, proxyAddr string) fn.Function {
 	)
 	root := t.TempDir()
 	files := map[string]string{
-		"func.yaml": "specVersion: 0.36.0\nname: go-gitdep\nruntime: go\ncreated: 2025-01-01T00:00:00Z\n",
+		"func.yaml": "specVersion: 0.36.0\nname: go-module\nruntime: go\ncreated: 2025-01-01T00:00:00Z\n",
 		"go.mod":    "module function\n\ngo 1.22\n\nrequire " + dep + " " + depVersion + "\n",
 		"go.sum":    depSum,
 		"function.go": `package function
@@ -243,12 +254,13 @@ func (f *Function) Handle(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Build.BuildEnvs = append(proxyBuildEnvs(proxyAddr),
-		// Fetch modules with git from their repositories rather than from
-		// the module proxy, which is what a private module does.
-		fn.Env{Name: ptr("GOPROXY"), Value: ptr("direct")},
-		fn.Env{Name: ptr("GOSUMDB"), Value: ptr("off")},
-	)
+	f.Build.BuildEnvs = proxyBuildEnvs(proxyAddr)
+	if direct {
+		f.Build.BuildEnvs = append(f.Build.BuildEnvs,
+			fn.Env{Name: ptr("GOPROXY"), Value: ptr("direct")},
+			fn.Env{Name: ptr("GOSUMDB"), Value: ptr("off")},
+		)
+	}
 	return f
 }
 

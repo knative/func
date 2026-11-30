@@ -170,8 +170,9 @@ func TestBuild_CredentialsValidation(t *testing.T) {
 // testBuildCAFile ensures the build CA file is read from the function's local
 // settings (.func/local.yaml), the FUNC_BUILD_CAFILE env and the
 // --build-cafile flag, reaches the builder, and is remembered in
-// .func/local.yaml but never written to func.yaml. Given on the command with a
-// builder other than pack it is an error; a remembered value is ignored there.
+// .func/local.yaml but never written to func.yaml. Passed with --build-cafile
+// to a builder other than pack it is an error; a remembered or exported
+// (FUNC_BUILD_CAFILE) value is ignored there, and an empty flag clears it.
 func testBuildCAFile(cmdFn commandConstructor, t *testing.T) {
 	tests := []struct {
 		name       string
@@ -188,10 +189,13 @@ func testBuildCAFile(cmdFn commandConstructor, t *testing.T) {
 		{name: "flag overrides remembered", builder: "pack", remembered: "ca.pem", args: []string{"--build-cafile=other.pem"}, want: "other.pem"},
 		{name: "flag clears remembered", builder: "pack", remembered: "ca.pem", args: []string{"--build-cafile="}, want: ""},
 		{name: "s2i rejects flag", builder: "s2i", args: []string{"--build-cafile=ca.pem"}, wantErr: ErrBuildCAFileRequiresPack},
-		{name: "s2i rejects env", builder: "s2i", env: "ca.pem", wantErr: ErrBuildCAFileRequiresPack},
 		{name: "host rejects flag", builder: "host", args: []string{"--build-cafile=ca.pem"}, wantErr: ErrBuildCAFileRequiresPack},
-		// A value remembered for this machine must not break other builders.
+		// A value remembered or exported for this machine must not break other
+		// builders, and clearing it must work with any builder.
 		{name: "s2i ignores remembered", builder: "s2i", remembered: "ca.pem", want: "ca.pem"},
+		{name: "s2i ignores env", builder: "s2i", env: "ca.pem", want: "ca.pem"},
+		{name: "host ignores env", builder: "host", env: "ca.pem", want: "ca.pem"},
+		{name: "s2i flag clears remembered", builder: "s2i", remembered: "ca.pem", args: []string{"--build-cafile="}, want: ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
