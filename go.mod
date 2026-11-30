@@ -72,10 +72,10 @@ require (
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
 	knative.dev/client/pkg v0.0.0-20261110135620-8f0ac119c59f
-	knative.dev/eventing v0.51.1-0.20261127143708-70387156b345
+	knative.dev/eventing v0.51.1-0.20261130024113-5e5475c34927
 	knative.dev/hack v0.0.0-20261126142104-562bef61fc20
 	knative.dev/pkg v0.0.0-20261128164606-138f16908f04
-	knative.dev/serving v0.51.1-0.20261129192312-765a8351b65d
+	knative.dev/serving v0.51.1-0.20261130122413-ae27d69e34ba
 	sigs.k8s.io/controller-runtime v0.24.1
 	sigs.k8s.io/yaml v1.6.0
 )
@@ -322,7 +322,7 @@ require (
 	k8s.io/cli-runtime v0.34.1 // indirect
 	k8s.io/kube-openapi v0.0.0-20260721132016-d427ff9ee9ad // indirect
 	k8s.io/streaming v0.36.6 // indirect
-	knative.dev/networking v0.0.0-20261127011406-ea3541a92400 // indirect
+	knative.dev/networking v0.0.0-20261127131809-ee53f45ee244 // indirect
 	sigs.k8s.io/gateway-api v1.6.1 // indirect
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
 	sigs.k8s.io/kustomize/api v0.21.0 // indirect
