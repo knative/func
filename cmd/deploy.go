@@ -859,10 +859,8 @@ func (c deployConfig) Validate(cmd *cobra.Command) (err error) {
 	}
 
 	// A build CA file is only applied to local pack builds; the on-cluster
-	// pipelines do not support it yet. A value remembered in
-	// .func/local.yaml is ignored by remote builds, so only reject one given
-	// on this command.
-	if c.Remote && flagGiven(cmd, "build-cafile") {
+	// pipelines do not support it yet and ignore it, see buildCAFileGiven.
+	if c.Remote && buildCAFileGiven(cmd) {
 		return ErrBuildCAFileNotRemote
 	}
 

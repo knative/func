@@ -445,13 +445,22 @@ func (c buildConfig) Validate(cmd *cobra.Command) (err error) {
 		return fn.ErrMismatchedCredentials
 	}
 
-	// A build CA file is only supported with the pack builder. A value
-	// remembered in .func/local.yaml is ignored by other builders, so only
-	// reject one given on this command.
-	if c.Builder != builders.Pack && flagGiven(cmd, "build-cafile") {
+	// A build CA file is only supported with the pack builder. Other builders
+	// ignore it, see buildCAFileGiven.
+	if c.Builder != builders.Pack && buildCAFileGiven(cmd) {
 		err = ErrBuildCAFileRequiresPack
 	}
 	return
+}
+
+// buildCAFileGiven reports whether a CA file was passed with --build-cafile on
+// this command. Only that is an error for builds that do not support it. A
+// value remembered in .func/local.yaml or exported as FUNC_BUILD_CAFILE (e.g.
+// in a shell profile, for all functions) is ignored by them, and an empty
+// --build-cafile= only clears the remembered value.
+func buildCAFileGiven(cmd *cobra.Command) bool {
+	fl := cmd.Flags().Lookup("build-cafile")
+	return fl != nil && fl.Changed && fl.Value.String() != ""
 }
 
 // buildCAFileFlagUsage is the help text of the --build-cafile flag, shared by
@@ -459,7 +468,8 @@ func (c buildConfig) Validate(cmd *cobra.Command) (err error) {
 const buildCAFileFlagUsage = "Path to a PEM file with one or more CA certificates to trust during the build, " +
 	"for example the CA of a TLS-intercepting proxy. Used at build time only and not added to the " +
 	"function image. Pack builder only. A relative path is resolved against the function directory. " +
-	"Remembered for this copy of the function in .func/local.yaml, not in func.yaml. " +
+	"Remembered for this copy of the function in .func/local.yaml, not in func.yaml; pass an empty value to clear it. " +
+	"Keep the file outside the function directory, or list it in .funcignore, so it is not copied with the source. " +
 	"git does not read it on its own, so dependencies fetched with git (e.g. Go modules from a VCS) " +
 	"need the GIT_SSL_CAINFO build env as well, see docs/building-functions/custom-ca.md. ($FUNC_BUILD_CAFILE)"
 
