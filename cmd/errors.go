@@ -34,6 +34,12 @@ Internal error during error-wrapping: specified cmd '%s' not supported`, cmd)
 	if errors.Is(err, fn.ErrInvalidExpose) {
 		return NewErrInvalidExpose(err)
 	}
+	if errors.Is(err, fn.ErrMismatchedCredentials) {
+		return NewErrMismatchedCredentials(err, cmd)
+	}
+	if errors.Is(err, fn.ErrConflictingCredentials) {
+		return NewErrConflictingCredentials(err, cmd)
+	}
 	return err
 }
 
@@ -237,6 +243,58 @@ Note: FUNC_REGISTRY environment variable doesn't conflict with --image flag
 For more options, run 'func %s --help'`, e.Err, e.Cmd, e.Cmd, e.Cmd)
 }
 func (e *ErrConflictImageRegistry) Unwrap() error {
+	return e.Err
+}
+
+// -------------------------------------------------------------------------- //
+
+type ErrMismatchedCredentials struct {
+	Err error
+	Cmd string
+}
+
+func NewErrMismatchedCredentials(err error, cmd string) error {
+	return &ErrMismatchedCredentials{Err: err, Cmd: cmd}
+}
+
+func (e *ErrMismatchedCredentials) Error() string {
+	return fmt.Sprintf(`%v
+
+When using basic authentication to push images to a registry, both --username and --password are required:
+  func %s --username <user> --password <pass>
+
+Or use a bearer token:
+  func %s --token <token>
+
+For more options, run 'func %s --help'`, e.Err, e.Cmd, e.Cmd, e.Cmd)
+}
+
+func (e *ErrMismatchedCredentials) Unwrap() error {
+	return e.Err
+}
+
+// -------------------------------------------------------------------------- //
+
+type ErrConflictingCredentials struct {
+	Err error
+	Cmd string
+}
+
+func NewErrConflictingCredentials(err error, cmd string) error {
+	return &ErrConflictingCredentials{Err: err, Cmd: cmd}
+}
+
+func (e *ErrConflictingCredentials) Error() string {
+	return fmt.Sprintf(`%v
+
+Choose either basic authentication or bearer token authentication, but not both:
+  Basic auth:   func %s --username <user> --password <pass>
+  Bearer token: func %s --token <token>
+
+For more options, run 'func %s --help'`, e.Err, e.Cmd, e.Cmd, e.Cmd)
+}
+
+func (e *ErrConflictingCredentials) Unwrap() error {
 	return e.Err
 }
 

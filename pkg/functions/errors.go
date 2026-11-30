@@ -37,6 +37,12 @@ var (
 	// ErrConflictingImageAndRegistry is returned when both --image and --registry flags are explicitly provided
 	ErrConflictingImageAndRegistry = errors.New("both --image and --registry flags provided")
 
+	// ErrMismatchedCredentials is returned when --username or --password is provided without the other
+	ErrMismatchedCredentials = errors.New("--username and --password must be provided together")
+
+	// ErrConflictingCredentials is returned when --token is provided together with --username or --password
+	ErrConflictingCredentials = errors.New("--token cannot be combined with --username or --password")
+
 	// ErrInvalidDomain is returned when a domain name doesn't meet DNS subdomain requirements
 	ErrInvalidDomain = errors.New("invalid domain")
 

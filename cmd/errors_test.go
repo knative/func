@@ -244,3 +244,31 @@ func TestConfigVolumes_WrapsNotInitialized(t *testing.T) {
 		t.Fatal("expected CLI error to unwrap to fn.ErrNotInitialized")
 	}
 }
+
+func TestWrapValidateError_Credentials(t *testing.T) {
+	// Mismatched credentials wrapping
+	errMismatched := wrapValidateError(fn.ErrMismatchedCredentials, "build")
+	var cliMismatched *ErrMismatchedCredentials
+	if !errors.As(errMismatched, &cliMismatched) {
+		t.Fatalf("expected *ErrMismatchedCredentials, got %T", errMismatched)
+	}
+	if !strings.Contains(errMismatched.Error(), "--username and --password must be provided together") {
+		t.Errorf("unexpected error text: %v", errMismatched)
+	}
+	if !errors.Is(errMismatched, fn.ErrMismatchedCredentials) {
+		t.Errorf("expected error to unwrap to fn.ErrMismatchedCredentials")
+	}
+
+	// Conflicting credentials wrapping
+	errConflicting := wrapValidateError(fn.ErrConflictingCredentials, "deploy")
+	var cliConflicting *ErrConflictingCredentials
+	if !errors.As(errConflicting, &cliConflicting) {
+		t.Fatalf("expected *ErrConflictingCredentials, got %T", errConflicting)
+	}
+	if !strings.Contains(errConflicting.Error(), "--token cannot be combined with --username or --password") {
+		t.Errorf("unexpected error text: %v", errConflicting)
+	}
+	if !errors.Is(errConflicting, fn.ErrConflictingCredentials) {
+		t.Errorf("expected error to unwrap to fn.ErrConflictingCredentials")
+	}
+}
