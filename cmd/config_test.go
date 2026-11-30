@@ -216,6 +216,49 @@ func TestConfigLabelsAdd_Duplicate(t *testing.T) {
 	}
 }
 
+// TestConfigEnvsRemove_NilName ensures that removing an env var does not panic
+// when an existing environment variable has a nil Name field.
+func TestConfigEnvsRemove_NilName(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	name := "FOO"
+	val := "bar"
+	valOnly := "baz"
+	var saved fn.Function
+	mock := common.NewMockLoaderSaver()
+	mock.LoadFn = func(path string) (fn.Function, error) {
+		return fn.Function{
+			Run: fn.RunSpec{
+				Envs: []fn.Env{
+					{Name: nil, Value: &valOnly},
+					{Name: &name, Value: &val},
+				},
+			},
+		}, nil
+	}
+	mock.SaveFn = func(f fn.Function) error {
+		saved = f
+		return nil
+	}
+
+	cmd := setupConfigEnvCmd(mock, "remove", "--name=FOO")
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	err := cmd.Execute()
+	if err != nil {
+		t.Fatalf("unexpected error when removing env: %v", err)
+	}
+
+	if len(saved.Run.Envs) != 1 {
+		t.Fatalf("expected 1 env remaining, got %d", len(saved.Run.Envs))
+	}
+	if saved.Run.Envs[0].Name != nil {
+		t.Errorf("expected remaining env to have nil Name, got %q", *saved.Run.Envs[0].Name)
+	}
+}
+
 func envsEqual(a, b []fn.Env) bool {
 	if len(a) != len(b) {
 		return false

@@ -173,9 +173,10 @@ in the current directory or from the directory specified with --path.
 			if name != "" {
 				envs := []fn.Env{}
 				for _, v := range function.Run.Envs {
-					if *v.Name != name {
-						envs = append(envs, v)
+					if v.Name != nil && *v.Name == name {
+						continue
 					}
+					envs = append(envs, v)
 				}
 				function.Run.Envs = envs
 				return loadSaver.Save(function)
