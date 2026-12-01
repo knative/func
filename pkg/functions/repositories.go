@@ -165,6 +165,11 @@ func (r *Repositories) Add(name, uri string) (string, error) {
 		return "", fmt.Errorf("repository %v(%v) not added. "+
 			"No repositories path provided", name, uri)
 	}
+	if name != "" {
+		if err := validateRepositoryName(name); err != nil {
+			return "", err
+		}
+	}
 
 	// Create a repo (in-memory FS) from the URI
 	repo, err := NewRepository(name, uri)
@@ -172,8 +177,13 @@ func (r *Repositories) Add(name, uri string) (string, error) {
 		return "", fmt.Errorf("failed to create new repository: %w", err)
 	}
 
+	// Validate the resolved name as well (e.g., from URI or manifest.yaml)
+	dest, err := resolveRepositoryPath(r.path, repo.Name)
+	if err != nil {
+		return "", err
+	}
+
 	// Error if the repository already exists on disk
-	dest := filepath.Join(r.path, repo.Name)
 	if _, err := os.Stat(dest); !os.IsNotExist(err) {
 		return "", fmt.Errorf("repository '%v' already exists", repo.Name)
 	}
@@ -193,8 +203,14 @@ func (r *Repositories) Rename(from, to string) error {
 		return fmt.Errorf("repository %v not renamed. "+
 			"No repositories path provided", from)
 	}
-	a := filepath.Join(r.path, from)
-	b := filepath.Join(r.path, to)
+	a, err := resolveRepositoryPath(r.path, from)
+	if err != nil {
+		return err
+	}
+	b, err := resolveRepositoryPath(r.path, to)
+	if err != nil {
+		return err
+	}
 	return os.Rename(a, b)
 }
 
@@ -205,9 +221,38 @@ func (r *Repositories) Remove(name string) error {
 		return fmt.Errorf("repository %v not removed. "+
 			"No repositories path provided", name)
 	}
-	if name == "" {
+	target, err := resolveRepositoryPath(r.path, name)
+	if err != nil {
+		return err
+	}
+	return os.RemoveAll(target)
+}
+
+func validateRepositoryName(name string) error {
+	if strings.TrimSpace(name) == "" {
 		return errors.New("name is required")
 	}
-	path := filepath.Join(r.path, name)
-	return os.RemoveAll(path)
+	if name == DefaultRepositoryName {
+		return fmt.Errorf("repository name %q is reserved", DefaultRepositoryName)
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, `/\`) || filepath.Base(name) != name || filepath.VolumeName(name) != "" {
+		return fmt.Errorf("invalid repository name %q: must be a single directory name without path separators or traversal", name)
+	}
+	return nil
+}
+
+func resolveRepositoryPath(root, name string) (string, error) {
+	if err := validateRepositoryName(name); err != nil {
+		return "", err
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("invalid repositories path: %w", err)
+	}
+	target := filepath.Join(absRoot, name)
+	rel, err := filepath.Rel(absRoot, target)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("repository name %q resolves outside repositories path", name)
+	}
+	return target, nil
 }
