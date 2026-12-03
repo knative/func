@@ -21,6 +21,7 @@ type Job struct {
 	Port     string
 	Errors   chan error
 	onStop   func() error
+	procDone chan struct{}
 	verbose  bool
 }
 
@@ -60,13 +61,17 @@ func NewJob(f Function, host, port string, errs chan error, onStop func() error,
 // Stop the Job, running the provided stop delegate and removing runtime
 // metadata from disk.
 func (j *Job) Stop() error {
+	var err error
+	if j.onStop != nil {
+		err = j.onStop()
+	}
 	if j.verbose {
 		fmt.Printf("rm %v\n", j.Dir())
 	}
-	if err := os.RemoveAll(j.Dir()); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: unable to remove run directory. %v", err)
+	if rmErr := os.RemoveAll(j.Dir()); rmErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: unable to remove run directory. %v", rmErr)
 	}
-	return j.onStop()
+	return err
 }
 
 // Directory within which all data about this current job is placed.
