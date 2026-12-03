@@ -55,8 +55,9 @@ The certificates are given to the build as a service binding of type
 set it as a build env). The
 [Paketo CA Certificates buildpack](https://github.com/paketo-buildpacks/ca-certificates)
 adds them to the trust store of the build, one certificate per file
-(`ca-0.pem`, `ca-1.pem`, ...). On SELinux hosts (e.g. Podman on Fedora/RHEL)
-the binding is relabeled so the build can read it.
+(`ca-0.pem`, `ca-1.pem`, ...). The files are readable by the build user
+whatever your umask is. On Linux hosts with SELinux (e.g. Podman on
+Fedora/RHEL) the binding is also relabeled so the build can read it.
 
 ## Runtimes
 

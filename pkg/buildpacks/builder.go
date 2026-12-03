@@ -308,10 +308,18 @@ const (
 	// caBindingName is the name of the binding directory holding the CA
 	// certificates given with f.Local.BuildCAFile.
 	caBindingName = "func-build-ca"
-	// caBindingMountMode mounts the CA binding read-only and relabeled for
-	// SELinux (see addCABinding).
-	caBindingMountMode = "ro,z"
 )
+
+// caBindingMountMode mounts the CA binding read-only, and on Linux also
+// relabeled for SELinux (see addCABinding). pack checks the mode itself
+// before the build starts, and outside Linux it accepts only "ro" and "rw":
+// on macOS its own parser, on Windows Docker's LCOW parser.
+var caBindingMountMode = func() string {
+	if runtime.GOOS == "linux" {
+		return "ro,z"
+	}
+	return "ro"
+}()
 
 // addCABinding makes the CA certificates in f.Local.BuildCAFile trusted during the
 // build. It writes a service binding of type "ca-certificates", as read by the
@@ -341,17 +349,26 @@ func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err e
 			cleanup()
 		}
 	}()
-	// MkdirTemp creates 0700; the build runs as a different user.
+	// The build runs as a different user (cnb), so the binding must be
+	// readable by others. MkdirTemp creates 0700, and os.WriteFile's mode is
+	// cut by the umask (to 0600 under umask 077), so set both modes
+	// explicitly; os.Chmod does not go through the umask.
 	if err = os.Chmod(dir, 0755); err != nil {
 		return nil, fmt.Errorf("cannot set CA binding directory permissions: %w", err)
 	}
-	if err = os.WriteFile(filepath.Join(dir, "type"), []byte("ca-certificates"), 0644); err != nil {
+	writeFile := func(name string, data []byte) error {
+		if err := os.WriteFile(name, data, 0644); err != nil {
+			return err
+		}
+		return os.Chmod(name, 0644)
+	}
+	if err = writeFile(filepath.Join(dir, "type"), []byte("ca-certificates")); err != nil {
 		return nil, fmt.Errorf("cannot write CA binding type: %w", err)
 	}
 	for i, c := range certs {
 		name := filepath.Join(dir, fmt.Sprintf("ca-%d.pem", i))
 		data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
-		if err = os.WriteFile(name, data, 0644); err != nil {
+		if err = writeFile(name, data); err != nil {
 			return nil, fmt.Errorf("cannot write CA certificate: %w", err)
 		}
 	}
@@ -362,10 +379,10 @@ func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err e
 		opts.Env[serviceBindingRootEnv] = root
 	}
 	// Copy so neither f.Build.Mounts nor a caller's slice is modified.
-	// "z" relabels the directory for SELinux, without which the build
-	// container cannot read it under Podman (or Docker with SELinux enabled)
-	// on Fedora/RHEL. It is a no-op without SELinux, and safe here because
-	// the directory is our own temporary one, never a user path.
+	// On Linux, "z" relabels the directory for SELinux, without which the
+	// build container cannot read it under Podman (or Docker with SELinux
+	// enabled) on Fedora/RHEL. It is a no-op without SELinux, and safe here
+	// because the directory is our own temporary one, never a user path.
 	opts.ContainerConfig.Volumes = append(slices.Clone(opts.ContainerConfig.Volumes),
 		fmt.Sprintf("%s:%s:%s", dir, path.Join(root, caBindingName), caBindingMountMode))
 	return cleanup, nil
