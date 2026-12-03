@@ -435,7 +435,7 @@ func writeCAFile(t *testing.T, path string, n int) {
 // Fedora/RHEL can read it.
 func caBindingDir(t *testing.T, opts pack.BuildOptions, dest string) string {
 	t.Helper()
-	suffix := ":" + dest + ":ro,z"
+	suffix := ":" + dest + ":" + caBindingMountMode
 	for _, v := range opts.ContainerConfig.Volumes {
 		if strings.HasSuffix(v, suffix) {
 			return strings.TrimSuffix(v, suffix)
