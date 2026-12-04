@@ -28,8 +28,8 @@ import (
 // DefaultName when no WithName option is provided to NewBuilder
 const DefaultName = builders.Pack
 
-var DefaultBaseBuilder = "ghcr.io/knative/builder-jammy-base:v2"
-var DefaultTinyBuilder = "ghcr.io/knative/builder-jammy-tiny:v2"
+var DefaultBaseBuilder = "ghcr.io/knative/gauron-builder-test-base:v2"
+var DefaultTinyBuilder = "ghcr.io/knative/gauron-builder-test-tiny:v2"
 
 var (
 	DefaultBuilderImages = map[string]string{
