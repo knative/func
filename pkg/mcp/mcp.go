@@ -173,8 +173,8 @@ func New(options ...Option) *Server {
 
 	// Resources
 	// ---------
-	// Current Function state
-	i.AddResource(functionStateResource, s.functionStateHandler)
+	// Function state at a given path
+	i.AddResourceTemplate(functionStateTemplate, s.functionStateHandler)
 
 	// Available languages (output of the languages subcommand)
 	i.AddResource(languagesResource, s.languagesHandler)
