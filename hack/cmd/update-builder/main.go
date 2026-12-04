@@ -55,6 +55,8 @@ func main() {
 		os.Exit(130)
 	}()
 
+	fmt.Printf("pushing builder, buildpack and run images to %s, build images to localhost:5000\n", registry)
+
 	var hadError bool
 	for _, variant := range []string{"tiny", "base", "full"} {
 		fmt.Println("::group::" + variant)
@@ -73,7 +75,7 @@ func main() {
 
 func buildBuilderImage(ctx context.Context, variant, version, arch, builderTomlPath string) (string, error) {
 
-	newBuilderImage := "ghcr.io/knative/builder-jammy-" + variant
+	newBuilderImage := registry + "/builder-jammy-" + variant
 	newBuilderImageTagged := newBuilderImage + ":" + version + "-" + arch
 
 	ref, err := name.ParseReference(newBuilderImageTagged)
@@ -201,7 +203,7 @@ func buildBuilderImageMultiArch(ctx context.Context, variant string) error {
 		remote.WithContext(ctx),
 	}
 
-	idxRef, err := name.ParseReference("ghcr.io/knative/builder-jammy-" + variant + ":" + release.GetName())
+	idxRef, err := name.ParseReference(registry + "/builder-jammy-" + variant + ":" + release.GetName())
 	if err != nil {
 		return fmt.Errorf("cannot parse image index ref: %w", err)
 	}
@@ -272,7 +274,7 @@ func buildBuilderImageMultiArch(ctx context.Context, variant string) error {
 		return fmt.Errorf("cannot write image index: %w", err)
 	}
 
-	idxRef, err = name.ParseReference("ghcr.io/knative/builder-jammy-" + variant + ":v2")
+	idxRef, err = name.ParseReference(registry + "/builder-jammy-" + variant + ":v2")
 	if err != nil {
 		return fmt.Errorf("cannot parse image index ref: %w", err)
 	}
@@ -366,24 +368,9 @@ func buildBuildpackImage(ctx context.Context, bp buildpack, arch string) error {
 		return fmt.Errorf("cannot create package")
 	}
 
-	// set URI and OS in package.toml
-	f, err := os.OpenFile(filepath.Join(srcDir, "package.toml"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	cfg, err := readPackageConfig(filepath.Join(srcDir, "package.toml"), packageDir)
 	if err != nil {
-		return fmt.Errorf("cannot open package.toml: %w", err)
-	}
-	defer func(f *os.File) {
-		_ = f.Close()
-	}(f)
-	_, err = fmt.Fprintf(f, "[buildpack]\nuri = \"%s\"\n\n[platform]\nos = \"%s\"\n", packageDir, "linux")
-	_ = f.Close()
-	if err != nil {
-		return fmt.Errorf("cannot append to package.toml: %w", err)
-	}
-
-	cfgReader := buildpackage.NewConfigReader()
-	cfg, err := cfgReader.Read(filepath.Join(srcDir, "package.toml"))
-	if err != nil {
-		return fmt.Errorf("cannot read buildpack config: %w", err)
+		return err
 	}
 
 	if bp.patchFunc != nil {
@@ -436,6 +423,34 @@ func buildBuildpackImage(ctx context.Context, bp buildpack, arch string) error {
 	}
 
 	return nil
+}
+
+// readPackageConfig points the package.toml at packageTomlPath to the
+// buildpack in packageDir, sets its OS to linux, and reads it.
+// It sets the keys in the file rather than appending them: Paketo's
+// package.toml may already have a [buildpack] table.
+func readPackageConfig(packageTomlPath, packageDir string) (buildpackage.Config, error) {
+	tree, err := toml.LoadFile(packageTomlPath)
+	if err != nil {
+		return buildpackage.Config{}, fmt.Errorf("cannot load package.toml: %w", err)
+	}
+	tree.SetPath([]string{"buildpack", "uri"}, packageDir)
+	tree.SetPath([]string{"platform", "os"}, "linux")
+
+	s, err := tree.ToTomlString()
+	if err != nil {
+		return buildpackage.Config{}, fmt.Errorf("cannot encode package.toml: %w", err)
+	}
+	err = os.WriteFile(packageTomlPath, []byte(s), 0644)
+	if err != nil {
+		return buildpackage.Config{}, fmt.Errorf("cannot write package.toml: %w", err)
+	}
+
+	cfg, err := buildpackage.NewConfigReader().Read(packageTomlPath)
+	if err != nil {
+		return buildpackage.Config{}, fmt.Errorf("cannot read buildpack config: %w", err)
+	}
+	return cfg, nil
 }
 
 type exitHandler struct {
@@ -540,26 +555,34 @@ func updateJavaBuildpacks(ctx context.Context, builderConfig *builder.Config, ar
 	for _, entry := range builderConfig.Order {
 		bp := strings.TrimPrefix(entry.Group[0].ID, "paketo-buildpacks/")
 		if bp == "java" || bp == "java-native-image" {
-			img := "ghcr.io/knative/buildpacks/" + bp
+			img := registry + "/buildpacks/" + bp
 			err = buildBuildpackImage(ctx, buildpack{
 				repo:      bp,
 				version:   entry.Group[0].Version,
 				image:     img,
 				patchFunc: addQuarkusBuildpack,
 			}, arch)
-			// TODO we might want to push these images to registry
-			// but it's not absolutely necessary since they are included in builder
+			// buildBuildpackImage pushes the image to the registry:
+			// the builder takes the buildpack from there
 			if err != nil {
 				return fmt.Errorf("cannot build %q buildpack: %w", bp, err)
 			}
-			for i := range builderConfig.Buildpacks {
-				if strings.HasPrefix(builderConfig.Buildpacks[i].URI, "docker://docker.io/paketobuildpacks/"+bp+":") {
-					builderConfig.Buildpacks[i].URI = "docker://ghcr.io/knative/buildpacks/" + bp + ":" + entry.Group[0].Version
-				}
-			}
+			useBuildpackImage(builderConfig, bp, img+":"+entry.Group[0].Version)
 		}
 	}
 	return nil
+}
+
+// useBuildpackImage makes the builder take Paketo's buildpack bp from image.
+// The URI has no docker:// prefix: pack reads docker://<host>:<port>/... as
+// a URL and fails with "unsupported protocol docker", while it reads a bare
+// image name as an image, with a port or without.
+func useBuildpackImage(builderConfig *builder.Config, bp, image string) {
+	for i := range builderConfig.Buildpacks {
+		if strings.HasPrefix(builderConfig.Buildpacks[i].URI, "docker://docker.io/paketobuildpacks/"+bp+":") {
+			builderConfig.Buildpacks[i].URI = image
+		}
+	}
 }
 
 // patches "Java" or "Java Native Image" buildpacks to include Quarkus BP just before Maven BP
@@ -677,7 +700,19 @@ func newGHClient(ctx context.Context) *github.Client {
 
 var DefaultKeychain = authn.NewMultiKeychain(ghAuth.Keychain, authn.DefaultKeychain)
 
-// Hack implementation of docker client returns NotFound for images ghcr.io/knative/buildpacks/*
+// registry is where the tool pushes the builder, buildpack and run images.
+// UPDATE_BUILDER_REGISTRY overrides it, e.g. localhost:5000/knative for a
+// local dry run.
+var registry = registryFromEnv()
+
+func registryFromEnv() string {
+	if r := strings.TrimSuffix(os.Getenv("UPDATE_BUILDER_REGISTRY"), "/"); r != "" {
+		return r
+	}
+	return "ghcr.io/knative"
+}
+
+// Hack implementation of docker client returns NotFound for images <registry>/buildpacks/*
 // For some reason moby/docker erroneously returns 500 HTTP code for these missing images.
 // Interestingly podman correctly returns 404 for same request.
 type hackDockerClient struct {
@@ -685,13 +720,13 @@ type hackDockerClient struct {
 }
 
 func (c hackDockerClient) ImagePull(ctx context.Context, ref string, options docker.ImagePullOptions) (docker.ImagePullResponse, error) {
-	if strings.HasPrefix(ref, "ghcr.io/knative/buildpacks/") {
+	if strings.HasPrefix(ref, registry+"/buildpacks/") {
 		return nil, fmt.Errorf("this image is supposed to exist only in daemon: %w", errdefs.ErrNotFound)
 	}
 	return c.APIClient.ImagePull(ctx, ref, options)
 }
 
-// update metadata in builders so that we use knative (ghcr) based images
+// update metadata in builders so that we use images in the registry
 // instead of docker registry
 func fixupStacks(builderConfig *builder.Config) {
 	newBuilder := stackImageToMirror(builderConfig.Stack.BuildImage)
@@ -728,7 +763,7 @@ func stackImageToMirror(ref string) string {
 	case strings.HasPrefix(lastPart, "build-"):
 		return "localhost:5000/" + lastPart
 	case strings.HasPrefix(lastPart, "run-"):
-		return "ghcr.io/knative/" + lastPart
+		return registry + "/" + lastPart
 	default:
 		panic("non reachable")
 	}
@@ -780,7 +815,7 @@ func fixupRemoveUnusedBuildpacks(c *builder.Config) error {
 }
 
 // Copy build & run images from stack so that we don't use docker registry based images
-// Run images are simply copied over to ghcr
+// Run images are simply copied over to the registry
 func copyStackImages(ctx context.Context, configPath string) error {
 	var err error
 
