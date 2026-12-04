@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"syscall"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -49,7 +48,7 @@ func ListSecretsNamesIfConnected(ctx context.Context, namespaceOverride string) 
 		}
 
 		// connection refused
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if isConnectionRefused(err) {
 			return []string{}, nil
 		}
 
