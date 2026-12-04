@@ -137,20 +137,22 @@ port.
 - **Lifecycle.** `func run` starts the runtime only once the function answers HTTP
   (a container's published port accepts connections before the function in it
   listens), then waits for the runtime's `/health/readiness` (ready once its
-  consumer has joined the group, with or without partitions), and fails at once
-  if the runtime exits first. The function gets the run's start timeout to
-  start, as any function does (a build before it does not count); waiting for
-  it to answer and for the runtime to become ready then share one more. An
-  unexpected exit afterwards ends the run like a function crash. Stopping the
-  job stops the runtime before the function; on Ctrl-C both get the interrupt
-  at once, as they share `func`'s process group. Either way the runtime aborts
-  a delivery in flight, which is not committed and so is redelivered. The
-  runtime's standard input is a pipe `func` never writes to, and the runtime
-  built into `func` stops when it closes (`FUNC_KAFKA_RUNTIME_STOP_ON_STDIN_EOF`).
-  Stopping the job closes it, which is how the runtime is stopped on Windows,
-  where `func` cannot interrupt it, and the OS closes it when `func` is killed
-  outright, so the runtime stops then too. It ignores SIGPIPE meanwhile, as its
-  output pipes are gone by then.
+  consumer has joined the group, with or without partitions), and fails at once if
+  the runtime exits first. The function gets the run's start timeout to start, as
+  any function does (a build before it does not count); waiting for it to answer and
+  for the runtime to become ready then share one more. An unexpected exit afterwards
+  ends the run like a function crash. Stopping the job stops the runtime before the
+  function; on Ctrl-C both get the interrupt at once, as they share `func`'s process
+  group. Either way the runtime aborts a delivery in flight, which is then not
+  committed and so is redelivered. On Ctrl-C, though, the function may stop first:
+  with a finite `run.kafka.delivery.retry`, a delivery whose last attempt fails
+  because of that, before the runtime has stopped, is committed and so dropped, as
+  it can be when a Pod is terminated on the cluster. The runtime's standard input is
+  a pipe `func` never writes to, and the runtime built into `func` stops when it
+  closes (`FUNC_KAFKA_RUNTIME_STOP_ON_STDIN_EOF`). Stopping the job closes it, which
+  is how the runtime is stopped on Windows, where `func` cannot interrupt it, and
+  the OS closes it when `func` is killed outright, so the runtime stops then too. It
+  ignores SIGPIPE meanwhile, as its output pipes are gone by then.
 
 ## The retired in-process path
 
