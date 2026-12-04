@@ -342,6 +342,12 @@ test-e2e: func-instrumented-bin ## Basic E2E tests (includes core, metadata and 
 	go test -tags e2e -timeout 60m ./e2e -v -run "TestCore_|TestMetadata_|TestRemote_|TestLifecycle_"
 	go tool covdata textfmt -i=$${FUNC_E2E_GOCOVERDIR:-.coverage} -o coverage.txt
 
+.PHONY: test-e2e-kafka-run
+test-e2e-kafka-run: func-instrumented-bin ## Run E2E tests of func run delivering from Kafka (needs a broker: FUNC_E2E_KAFKA_BROKERS)
+	# see e2e_kafka_run_test.go
+	go test -tags e2e -timeout 30m ./e2e -v -run TestKafkaRun_
+	go tool covdata textfmt -i=$${FUNC_E2E_GOCOVERDIR:-.coverage} -o coverage.txt
+
 .PHONY: test-e2e-podman
 test-e2e-podman: func-instrumented-bin ## Run E2E Podman-specific tests
 	# see e2e_test.go for available options

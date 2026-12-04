@@ -275,6 +275,38 @@ jobs:
           path: ./cluster_log.txt
           retention-days: 7
 
+  # Exercises local `func run` delivery from run.kafka: the Kafka runtime built
+  # into func consumes from a real broker and delivers to a host-built function.
+  # Needs no cluster, only a single-node broker container on the runner.
+  test-e2e-kafka-run:
+    name: E2E - Kafka func run
+    needs: precheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FUNC_E2E_KAFKA_BROKERS: localhost:9092
+      FUNC_E2E_VERBOSE: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: knative/actions/setup-go@main
+
+      - name: Start Kafka Broker
+        # Single-node KRaft broker, plaintext on localhost:9092 (the image's
+        # default configuration). The tests wait for it to answer.
+        run: docker run -d --name kafka -p 9092:9092 apache/kafka:4.3.1
+
+      - name: Run Kafka func run E2E Tests
+        run: make test-e2e-kafka-run
+
+      - uses: ./.github/actions/codecov
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: e2e
+
+      - name: Dump Kafka Broker Logs
+        if: always()
+        run: docker logs kafka
+
   # ---------
   # E2E TESTS
   # ---------
