@@ -62,7 +62,7 @@ spec:
         resolver: bundles
         params:
           - name: bundle
-            value: ghcr.io/tektoncd/catalog/upstream/stepactions/git-clone:09f70e6a6485a7d99b01d75610870b13222732e8
+            value: '{{.GitCloneBundle}}'
           - name: kind
             value: StepAction
           - name: name
@@ -78,6 +78,8 @@ spec:
           value: "$(params.GIT_REPOSITORY)"
         - name: "revision"
           value: "$(params.GIT_REVISION)"
+        - name: "gitInitImage"
+          value: '{{.GitInitImage}}'
     - name: func-scaffold
       image: '{{.ScaffoldImage}}'
       workingDir: $(workspaces.source.path)
@@ -108,7 +110,7 @@ spec:
         - mountPath: /env-vars
           name: env-vars
     - name: build
-      image: quay.io/buildah/stable:v1.46.1-immutable
+      image: '{{.BuildahImage}}'
       workingDir: /gen-source
       script: |
         TLS_VERIFY_FLAG=""
