@@ -6,7 +6,7 @@ This sample project contains a single function based on Spring Cloud Function: `
 
 ## Local execution
 
-Make sure that `Java 17 SDK` is installed since Spring Boot 3.0 requires Java 17.
+Make sure that `Java 21 SDK` is installed, since the project builds for Java 21.
 
 To start server locally run `./mvnw spring-boot:run`.
 The command starts http server and automatically watches for changes of source code.

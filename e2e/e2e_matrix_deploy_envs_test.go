@@ -558,44 +558,37 @@ public class CloudFunctionApplication {
 
 const springEnvEchoTest = `package functions;
 
-import java.net.URI;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
-import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.http.RequestEntity;
-import org.springframework.http.ResponseEntity;
-
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.*;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
+import org.springframework.test.web.reactive.server.WebTestClient;
 
 @SpringBootTest(classes = CloudFunctionApplication.class,
   webEnvironment = WebEnvironment.RANDOM_PORT)
+@AutoConfigureWebTestClient
 public class EchoCaseFunctionTest {
 
   @Autowired
-  private TestRestTemplate rest;
+  private WebTestClient client;
 
   @Test
-  public void testReqWithBody() throws Exception {
-    ResponseEntity<String> response = this.rest.exchange(
-      RequestEntity.post(new URI("/echo"))
-                   .body("hello"), String.class);
-    assertThat(response.getStatusCode()
-                       .value(), equalTo(200));
-    assertThat(response.getBody(), equalTo(CloudFunctionApplication.envEcho()));
+  public void testReqWithBody() {
+    client.post().uri("/echo")
+      .bodyValue("hello")
+      .exchange()
+      .expectStatus().isOk()
+      .expectBody(String.class).isEqualTo(CloudFunctionApplication.envEcho());
   }
 
   @Test
-  public void testReqWithoutBody() throws Exception {
-    ResponseEntity<String> response = this.rest.exchange(
-      RequestEntity.get(new URI("/echo/"))
-          .header("custom-header", "custom-value")
-            .build(), String.class);
-    assertThat(response.getStatusCode()
-      .value(), equalTo(200));
-    assertThat(response.getBody(), equalTo(CloudFunctionApplication.envEcho()));
+  public void testReqWithoutBody() {
+    client.get().uri("/echo/")
+      .header("custom-header", "custom-value")
+      .exchange()
+      .expectStatus().isOk()
+      .expectBody(String.class).isEqualTo(CloudFunctionApplication.envEcho());
   }
 }
 `

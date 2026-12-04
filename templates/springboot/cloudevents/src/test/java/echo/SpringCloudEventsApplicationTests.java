@@ -1,84 +1,56 @@
 package echo;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.cloud.function.cloudevent.CloudEventMessageUtils.ID;
 import static org.springframework.cloud.function.cloudevent.CloudEventMessageUtils.SOURCE;
 import static org.springframework.cloud.function.cloudevent.CloudEventMessageUtils.SPECVERSION;
 import static org.springframework.cloud.function.cloudevent.CloudEventMessageUtils.SUBJECT;
 import static org.springframework.cloud.function.cloudevent.CloudEventMessageUtils.TYPE;
 
-import java.net.URI;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
-import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.webtestclient.autoconfigure.AutoConfigureWebTestClient;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.RequestEntity;
-import org.springframework.http.ResponseEntity;
+import org.springframework.test.web.reactive.server.WebTestClient;
 
 @SpringBootTest(classes = SpringCloudEventsApplication.class,
     webEnvironment = WebEnvironment.RANDOM_PORT)
+@AutoConfigureWebTestClient
 public class SpringCloudEventsApplicationTests {
 
   @Autowired
-  private TestRestTemplate rest;
+  private WebTestClient client;
 
   @Test
-  public void testEchoInput() throws Exception {
-
-    String input ="hello";
-
-    HttpHeaders ceHeaders = new HttpHeaders();
-    ceHeaders.add(SPECVERSION, "1.0");
-    ceHeaders.add(ID, UUID.randomUUID()
-        .toString());
-    ceHeaders.add(TYPE, "echo");
-    ceHeaders.add(SOURCE, "http://localhost:8080/echo");
-    ceHeaders.add(SUBJECT, "Echo content");
-
-    ResponseEntity<String> response = this.rest.exchange(
-        RequestEntity.post(new URI("/echo"))
-            .contentType(MediaType.APPLICATION_JSON)
-            .headers(ceHeaders)
-            .body(input),
-        String.class);
-
-    assertThat(response.getStatusCode()
-        .value(), equalTo(200));
-    String body = response.getBody();
-    assertThat(body, notNullValue());
-    assertThat(body, equalTo("{\"message\":\"OK\"}"));
+  public void testEchoInput() {
+    client.post().uri("/echo")
+        .contentType(MediaType.APPLICATION_JSON)
+        .headers(SpringCloudEventsApplicationTests::ceHeaders)
+        .bodyValue("hello")
+        .exchange()
+        .expectStatus().isOk()
+        .expectBody(String.class).isEqualTo("{\"message\":\"OK\"}");
   }
 
   @Test
-  public void testEchoRoutingBasedOnType() throws Exception {
-
-    String input ="hello";
-
-    HttpHeaders ceHeaders = new HttpHeaders();
-    ceHeaders.add(SPECVERSION, "1.0");
-    ceHeaders.add(ID, UUID.randomUUID()
-      .toString());
-    ceHeaders.add(TYPE, "echo");
-    ceHeaders.add(SOURCE, "http://localhost:8080/echo");
-    ceHeaders.add(SUBJECT, "Echo content");
-
-    ResponseEntity<String> response = this.rest.exchange(
-      RequestEntity.post(new URI("/"))
+  public void testEchoRoutingBasedOnType() {
+    client.post().uri("/")
         .contentType(MediaType.APPLICATION_JSON)
-        .headers(ceHeaders)
-        .body(input),
-      String.class);
+        .headers(SpringCloudEventsApplicationTests::ceHeaders)
+        .bodyValue("hello")
+        .exchange()
+        .expectStatus().isOk()
+        .expectBody(String.class).isEqualTo("{\"message\":\"OK\"}");
+  }
 
-    assertThat(response.getStatusCode()
-      .value(), equalTo(200));
-    String body = response.getBody();
-    assertThat(body, notNullValue());
-    assertThat(body, equalTo("{\"message\":\"OK\"}"));
+  private static void ceHeaders(HttpHeaders headers) {
+    headers.add(SPECVERSION, "1.0");
+    headers.add(ID, UUID.randomUUID().toString());
+    headers.add(TYPE, "echo");
+    headers.add(SOURCE, "http://localhost:8080/echo");
+    headers.add(SUBJECT, "Echo content");
   }
 }
