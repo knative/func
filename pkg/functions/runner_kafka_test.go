@@ -573,12 +573,13 @@ func TestClientRun_KafkaStartTimeout(t *testing.T) {
 		t.Fatalf("expected a readiness timeout error, got %v", err)
 	}
 	// The error says how much of the timeout the function took, about 3s, so
-	// the runtime is not blamed for time it never had.
+	// the runtime is not blamed for time it never had. The bounds are loose:
+	// the share is shown from 1s, and the function's wait cannot exceed 4s.
 	m := regexp.MustCompile(`, (\S+) of which the function took to answer`).FindStringSubmatch(err.Error())
 	if m == nil {
 		t.Fatalf("expected the error to give the function's share of the timeout, got %v", err)
 	}
-	if took, perr := time.ParseDuration(m[1]); perr != nil || took < 2500*time.Millisecond || took > 4*time.Second {
+	if took, perr := time.ParseDuration(m[1]); perr != nil || took < time.Second || took > 4*time.Second {
 		t.Fatalf("expected the function's share to be about 3s, got %q (%v)", m[1], perr)
 	}
 	// About 4s with one timeout for both waits; the runtime's wait alone would

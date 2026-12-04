@@ -29,7 +29,9 @@ delivered so far and leaves the group, and a delivery it cuts short is not
 committed, so a later run delivers that record again. It stops that way even when
 `func run` itself is killed without a chance to stop it (for example with
 `kill -9`): its standard input is a pipe from `func run`, which closes then, and the
-runtime stops when it does.
+runtime stops when it does. On Ctrl-C, though, the function may stop first: with a
+finite `run.kafka.delivery.retry`, a delivery whose last attempt fails because of
+that is dropped.
 
 ```console
 $ func run
