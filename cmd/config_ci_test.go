@@ -275,6 +275,60 @@ func TestNewConfigCICmd_PlatformFlagErrors(t *testing.T) {
 	}
 }
 
+func TestNewConfigCICmd_BinarySourceFlags(t *testing.T) {
+	testCases := []struct {
+		name                  string
+		args                  []string
+		expectedBinarySource  string
+		expectedBinarySubpath string
+		expectedErr           string
+	}{
+		{
+			name:                  "no flags default to empty strings",
+			args:                  nil,
+			expectedBinarySource:  "",
+			expectedBinarySubpath: "",
+		},
+		{
+			name:                  "binary source is passed through",
+			args:                  []string{"--binary-source=https://example.com/func"},
+			expectedBinarySource:  "https://example.com/func",
+			expectedBinarySubpath: "",
+		},
+		{
+			name:                  "binary source and subpath are passed through",
+			args:                  []string{"--binary-source=https://example.com/func.tar.gz", "--binary-subpath=bin/func"},
+			expectedBinarySource:  "https://example.com/func.tar.gz",
+			expectedBinarySubpath: "bin/func",
+		},
+		{
+			name:        "binary subpath alone is rejected",
+			args:        []string{"--binary-subpath=bin/func"},
+			expectedErr: "--binary-subpath requires --binary-source to be set as well, it denotes the path of the binary inside a tar.gz --binary-source download",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// GIVEN
+			opts := defaultOpts()
+			opts.args = append(opts.args, tc.args...)
+
+			// WHEN
+			result := runConfigCiCmd(t, opts)
+
+			// THEN
+			if tc.expectedErr != "" {
+				assert.ErrorContains(t, result.executeErr, tc.expectedErr)
+				return
+			}
+			assert.NilError(t, result.executeErr)
+			assert.Equal(t, result.workflowConfig.BinarySource, tc.expectedBinarySource)
+			assert.Equal(t, result.workflowConfig.BinarySubpath, tc.expectedBinarySubpath)
+		})
+	}
+}
+
 // START: Testing Framework
 // ------------------------
 const (

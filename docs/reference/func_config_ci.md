@@ -9,6 +9,8 @@ func config ci
 ### Options
 
 ```
+      --binary-source string                      Full URL for downloading the func binary in the workflow, overriding the version-based download. Must be curl-able, returning the func binary or a tar.gz holding it (then also set --binary-subpath)
+      --binary-subpath string                     Path of the func binary inside a tar.gz --binary-source download, e.g. "bin/func". Only effective together with --binary-source
       --branch string                             Use a custom branch name in the workflow
       --force[=true|false]                        Use to overwrite an existing GitHub workflow
   -h, --help[=true|false]                         help for ci

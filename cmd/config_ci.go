@@ -35,6 +35,8 @@ const (
 	registryUserVariableNameFlag     = "registry-user-variable-name"
 	registryPassSecretNameFlag       = "registry-pass-secret-name"
 	registryUrlVariableNameFlag      = "registry-url-variable-name"
+	binarySourceFlag                 = "binary-source"
+	binarySubpathFlag                = "binary-subpath"
 	registryLoginFlag                = "registry-login"
 	workflowDispatchFlag             = "workflow-dispatch"
 	remoteBuildFlag                  = "remote"
@@ -65,6 +67,8 @@ func NewConfigCICmd(
 			registryUserVariableNameFlag,
 			registryPassSecretNameFlag,
 			registryUrlVariableNameFlag,
+			binarySourceFlag,
+			binarySubpathFlag,
 			workflowDispatchFlag,
 			remoteBuildFlag,
 			selfHostedRunnerFlag,
@@ -139,6 +143,18 @@ func NewConfigCICmd(
 		registryUrlVariableNameFlag,
 		github.DefaultRegistryUrlVariableName,
 		"Use a custom registry url variable name in the workflow, e.g. vars.YOUR_REGISTRY_URL",
+	)
+
+	cmd.Flags().String(
+		binarySourceFlag,
+		"",
+		"Full URL for downloading the func binary in the workflow, overriding the version-based download. Must be curl-able, returning the func binary or a tar.gz holding it (then also set --binary-subpath)",
+	)
+
+	cmd.Flags().String(
+		binarySubpathFlag,
+		"",
+		"Path of the func binary inside a tar.gz --binary-source download, e.g. \"bin/func\". Only effective together with --binary-source",
 	)
 
 	cmd.Flags().Bool(
@@ -241,6 +257,10 @@ func newConfigAndLoadedFunc(
 
 	workflowName := resolveWorkflowName(workflowNameExplicit)
 
+	if err := resolveBinarySourceFlags(); err != nil {
+		return github.WorkflowConfig{}, fn.Function{}, err
+	}
+
 	f, err := fnLoader.Load(path)
 	if err != nil {
 		return github.WorkflowConfig{}, fn.Function{}, err
@@ -257,6 +277,8 @@ func newConfigAndLoadedFunc(
 		RegistryPassSecret:     viper.GetString(registryPassSecretNameFlag),
 		RegistryUrlVar:         viper.GetString(registryUrlVariableNameFlag),
 		FuncCliVersion:         gitDescribeSuffix.ReplaceAllString(version.Kver, ""),
+		BinarySource:           viper.GetString(binarySourceFlag),
+		BinarySubpath:          viper.GetString(binarySubpathFlag),
 		RegistryLogin:          viper.GetBool(registryLoginFlag),
 		SelfHostedRunner:       viper.GetBool(selfHostedRunnerFlag),
 		RemoteBuild:            viper.GetBool(remoteBuildFlag),
@@ -304,6 +326,19 @@ func resolveBranch(path string, currentBranch common.CurrentBranchFunc) (string,
 	}
 
 	return branch, nil
+}
+
+// resolveBinarySourceFlags validates the binary source flag combination.
+// --binary-subpath denotes the path of the binary inside a tar.gz download
+// and is only meaningful together with --binary-source.
+func resolveBinarySourceFlags() error {
+	if viper.GetString(binarySubpathFlag) != "" && viper.GetString(binarySourceFlag) == "" {
+		return fmt.Errorf(
+			"--%s requires --%s to be set as well, it denotes the path of the binary inside a tar.gz --%s download",
+			binarySubpathFlag, binarySourceFlag, binarySourceFlag)
+	}
+
+	return nil
 }
 
 func resolveWorkflowName(explicit bool) string {
