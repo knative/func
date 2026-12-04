@@ -59,6 +59,25 @@ LDFLAGS += -X knative.dev/func/pkg/k8s.TarImage=$(FUNC_UTILS_IMG)
 LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.FuncUtilImage=$(FUNC_UTILS_IMG)
 endif
 
+# Override the bundle and images the Tekton tasks run; the defaults are the
+# vars in pkg/pipelines/tekton/tasks.go.
+GIT_CLONE_BUNDLE ?=
+ifneq ($(GIT_CLONE_BUNDLE),)
+LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.GitCloneBundle=$(GIT_CLONE_BUNDLE)
+endif
+GIT_INIT_IMG ?=
+ifneq ($(GIT_INIT_IMG),)
+LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.GitInitImage=$(GIT_INIT_IMG)
+endif
+BASH_IMG ?=
+ifneq ($(BASH_IMG),)
+LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.BashImage=$(BASH_IMG)
+endif
+BUILDAH_IMG ?=
+ifneq ($(BUILDAH_IMG),)
+LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.BuildahImage=$(BUILDAH_IMG)
+endif
+
 GOFLAGS      := "-ldflags=$(LDFLAGS)"
 export GOFLAGS
 
@@ -400,6 +419,13 @@ func-utils-image: ## Print the func-utils image reference builds embed
 	@if [ -n "$(FUNC_UTILS_IMG)" ]; then echo "$(FUNC_UTILS_IMG)"; exit; fi; \
 	ref="$$(sed -n 's/^const FuncUtilsImage = "\(.*\)"$$/\1/p' pkg/version/version.go)"; \
 	if [ -z "$$ref" ]; then echo "no FuncUtilsImage constant in pkg/version/version.go" >&2; exit 1; fi; \
+	echo "$$ref"
+
+.PHONY: buildah-image
+buildah-image: ## Print the buildah image reference the s2i task of builds embeds
+	@if [ -n "$(BUILDAH_IMG)" ]; then echo "$(BUILDAH_IMG)"; exit; fi; \
+	ref="$$(sed -n 's/^[[:space:]]*BuildahImage[[:space:]]*=[[:space:]]*"\(.*\)"$$/\1/p' pkg/pipelines/tekton/tasks.go)"; \
+	if [ -z "$$ref" ]; then echo "no BuildahImage var in pkg/pipelines/tekton/tasks.go" >&2; exit 1; fi; \
 	echo "$$ref"
 
 .PHONY: darwin-arm64

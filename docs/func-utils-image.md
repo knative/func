@@ -40,3 +40,29 @@ newest commit on `release-1.24`.
 If `main` still embeds `1.24` when `release-1.25` is cut, set
 `FuncUtilsImage` to `ghcr.io/knative/func-utils:1.25` on `release-1.25`
 and to `:1.26` on `main`.
+
+## Other images the Tekton tasks run
+
+The remote build tasks also run images that are not func-utils. Each one is a
+var in `pkg/pipelines/tekton/tasks.go`, which holds its default. A build sets
+it with `-ldflags "-X knative.dev/func/pkg/pipelines/tekton.<Var>=<ref>"`, or
+through make with the variable below. Make stamps a var only when its variable
+is set, since an empty `-X` clears the default. `func environment` prints the
+values a binary holds, and `func tkn-tasks` the tasks it renders.
+
+| Var | Make variable | Used by |
+| --- | --- | --- |
+| `GitCloneBundle` | `GIT_CLONE_BUNDLE` | the Tekton bundle that holds the git-clone StepAction, both tasks |
+| `GitInitImage` | `GIT_INIT_IMG` | the git-clone StepAction, passed as its `gitInitImage` param |
+| `BashImage` | `BASH_IMG` | `prepare` and `results` steps, buildpack task |
+| `BuildahImage` | `BUILDAH_IMG` | `build` step, s2i task |
+
+The StepAction in `GitCloneBundle` must declare a `gitInitImage` param, since
+Tekton fails a step that passes a param its StepAction does not declare. The
+default of `GitInitImage` is the one that StepAction declares: change the two
+together.
+
+`DeployerImage`, `ScaffoldImage` and `S2IImage` in the same file run the
+func-utils steps. They default to `FuncUtilImage`, which `FUNC_UTILS_IMG`
+sets. `make buildah-image` prints the buildah image a build embeds;
+`hack/images.sh` reads it from there.
