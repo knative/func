@@ -114,7 +114,11 @@ func runWithVolumeMounted(ctx context.Context, podImage string, podCommand []str
 
 	pods := client.CoreV1().Pods(namespace)
 
+	// Delete the pod even when ctx is canceled, so an interrupted upload does
+	// not leave it running with the volume mounted.
 	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
 		_ = pods.Delete(ctx, podName, metav1.DeleteOptions{})
 	}()
 
