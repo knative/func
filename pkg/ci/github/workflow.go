@@ -47,6 +47,8 @@ type WorkflowConfig struct {
 	RegistryPassSecret,
 	RegistryUrlVar,
 	FuncCliVersion,
+	BinarySource,
+	BinarySubpath,
 	Builder string
 	RegistryLogin,
 	SelfHostedRunner,
@@ -232,8 +234,20 @@ func createRegistryLoginStep(opts WorkflowConfig, steps []step) []step {
 func createFuncCLIInstallStep(cfg WorkflowConfig, steps []step) []step {
 	installFuncCli := newStep("Install func cli").
 		withUses("functions-dev/action@main").
-		withActionConfig("version", cfg.FuncCliVersion).
 		withActionConfig("name", "func")
+
+	// binarySource overrides the version-based download in the action;
+	// when the source is a tar.gz, the action requires binarySubpath as well.
+	// version is only emitted for the version-based download, so the
+	// generated workflow never carries a stale pin alongside binarySource.
+	if cfg.BinarySource != "" {
+		installFuncCli.withActionConfig("binarySource", cfg.BinarySource)
+		if cfg.BinarySubpath != "" {
+			installFuncCli.withActionConfig("binarySubpath", cfg.BinarySubpath)
+		}
+	} else {
+		installFuncCli.withActionConfig("version", cfg.FuncCliVersion)
+	}
 
 	return append(steps, *installFuncCli)
 }
