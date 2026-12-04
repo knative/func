@@ -47,8 +47,8 @@ The remote build tasks also run images that are not func-utils. Each one is a
 var in `pkg/pipelines/tekton/tasks.go`, which holds its default. A build sets
 it with `-ldflags "-X knative.dev/func/pkg/pipelines/tekton.<Var>=<ref>"`, or
 through make with the variable below. Make stamps a var only when its variable
-is set, since an empty `-X` clears the default. `func tkn-tasks` prints the
-tasks a binary renders.
+is set, since an empty `-X` clears the default. `func environment` prints the
+values a binary holds, and `func tkn-tasks` the tasks it renders.
 
 | Var | Make variable | Used by |
 | --- | --- | --- |
