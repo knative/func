@@ -213,6 +213,8 @@ func runPython(ctx context.Context, job *Job) (err error) {
 		return
 	}
 
+	venvPython := venvPythonCmd()
+
 	// Upgrade pip
 	// Unlikely to be necessary in the majority of cases, and adds a nontrivial
 	// latency to the run process, upgrading pip is therefore disabled by
@@ -221,9 +223,9 @@ func runPython(ctx context.Context, job *Job) (err error) {
 	// the key to the context used by client.Run.
 	if upgrade, ok := ctx.Value("upgrade-pip").(bool); ok && upgrade {
 		if job.verbose {
-			fmt.Printf("./.venv/bin/pip install --upgrade pip\n")
+			fmt.Printf("%s -m pip install --upgrade pip\n", venvPython)
 		}
-		cmd = exec.CommandContext(ctx, "./.venv/bin/pip", "install", "--upgrade", "pip")
+		cmd = exec.CommandContext(ctx, venvPython, "-m", "pip", "install", "--upgrade", "pip")
 		cmd.Dir = job.Dir()
 		cmd.Stderr = os.Stderr
 		cmd.Stdout = os.Stdout
@@ -234,9 +236,9 @@ func runPython(ctx context.Context, job *Job) (err error) {
 
 	// Install  dependencies
 	if job.verbose {
-		fmt.Printf("./.venv/bin/pip install .\n")
+		fmt.Printf("%s -m pip install .\n", venvPython)
 	}
-	cmd = exec.CommandContext(ctx, "./.venv/bin/pip", "install", ".")
+	cmd = exec.CommandContext(ctx, venvPython, "-m", "pip", "install", ".")
 	cmd.Dir = job.Dir()
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stdout
@@ -247,9 +249,9 @@ func runPython(ctx context.Context, job *Job) (err error) {
 	// Run
 	listenAddress := net.JoinHostPort(job.Host, job.Port)
 	if job.verbose {
-		fmt.Printf("PORT=%v LISTEN_ADDRESS=%v ./.venv/bin/python ./service/main.py\n", job.Port, listenAddress)
+		fmt.Printf("PORT=%v LISTEN_ADDRESS=%v %s ./service/main.py\n", job.Port, listenAddress, venvPython)
 	}
-	cmd = exec.CommandContext(ctx, "./.venv/bin/python", "./service/main.py")
+	cmd = exec.CommandContext(ctx, venvPython, "./service/main.py")
 	// cmd.Dir = job.Function.Root // handled by the middleware
 	cmd.Dir = job.Dir()
 	cmd.Stdout = os.Stdout
@@ -457,4 +459,13 @@ func pythonCmd() string {
 		return "python3"
 	}
 	return "python"
+}
+
+// venvPythonCmd returns the interpreter of the .venv virtual environment,
+// relative to the job directory.
+func venvPythonCmd() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(".venv", "Scripts", "python.exe")
+	}
+	return filepath.Join(".venv", "bin", "python")
 }
