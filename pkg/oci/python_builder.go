@@ -171,7 +171,8 @@ func newPythonLibTarball(job buildJob, root, target string) error {
 			}
 		}
 
-		header, err := tar.FileInfoHeader(info, lnk)
+		// The image is Linux, so the link target needs forward slashes.
+		header, err := tar.FileInfoHeader(info, filepath.ToSlash(lnk))
 		if err != nil {
 			return err
 		}
