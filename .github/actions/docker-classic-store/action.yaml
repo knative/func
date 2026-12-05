@@ -1,0 +1,40 @@
+name: docker-classic-store
+description: >
+  Turn off Docker's containerd image store on a Linux runner and restart
+  Docker, so it uses the classic store (overlay2). Run it before anything else
+  uses Docker: images pulled into one store are not seen by the other.
+
+# Why: ubuntu-26.04 runners ship Docker 29 with the containerd image store on.
+# There pack saves the throwaway builder of every func build by exporting all
+# of its layers and loading them back (buildpacks/pack#2272): about 50 s per
+# pack build in CI, against 0.3 s on the classic store. It also leaves about
+# 1.5 GB per build in TMPDIR.
+
+runs:
+  using: composite
+  steps:
+    - name: Turn off the containerd image store
+      shell: bash
+      run: |
+        set -euo pipefail
+        daemon_json=/etc/docker/daemon.json
+        echo "Before: $(docker info -f 'driver={{.Driver}} {{json .DriverStatus}}')"
+        if sudo test -s "$daemon_json"; then
+          sudo cat "$daemon_json" > /tmp/daemon.json.old
+        else
+          echo '{}' > /tmp/daemon.json.old
+        fi
+        jq '.features["containerd-snapshotter"] = false' /tmp/daemon.json.old > /tmp/daemon.json.new
+        sudo mv /tmp/daemon.json.new "$daemon_json"
+        echo "$daemon_json: $(sudo cat "$daemon_json")"
+        sudo systemctl restart docker
+        for _ in $(seq 1 30); do
+          docker info > /dev/null 2>&1 && break
+          sleep 1
+        done
+        status="$(docker info -f 'driver={{.Driver}} {{json .DriverStatus}}')"
+        echo "After: $status"
+        if [[ "$status" == *containerd* ]]; then
+          echo "::error::Docker still uses the containerd image store"
+          exit 1
+        fi

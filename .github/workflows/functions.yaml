@@ -300,6 +300,10 @@ jobs:
           remove_swap: true
           rm_cmd: "rmz" # Faster than rm
 
+      # Classic image store: pack saves its throwaway builder in 0.3 s there
+      # against ~50 s on the containerd store (buildpacks/pack#2272).
+      - uses: ./.github/actions/docker-classic-store
+
       - name: Install Binaries
         run: ./hack/binaries.sh
       - name: Raise inotify Limits
@@ -365,6 +369,10 @@ jobs:
           remove_haskell: true
           remove_swap: true
           rm_cmd: "rmz" # Faster than rm
+
+      # Classic image store: pack saves its throwaway builder in 0.3 s there
+      # against ~50 s on the containerd store (buildpacks/pack#2272).
+      - uses: ./.github/actions/docker-classic-store
 
       - name: Install Binaries
         run: ./hack/binaries.sh
@@ -496,6 +504,10 @@ jobs:
           remove_swap: true
           rm_cmd: "rmz" # Faster than rm
 
+      # Classic image store: pack saves its throwaway builder in 0.3 s there
+      # against ~50 s on the containerd store (buildpacks/pack#2272).
+      - uses: ./.github/actions/docker-classic-store
+
         # Install Toolchain Being Tested
       - name: Setup Python
         if: matrix.runtime == 'python'
@@ -573,6 +585,10 @@ jobs:
           remove_haskell: true
           remove_swap: true
           rm_cmd: "rmz"
+
+      # Classic image store: pack saves its throwaway builder in 0.3 s there
+      # against ~50 s on the containerd store (buildpacks/pack#2272).
+      - uses: ./.github/actions/docker-classic-store
 
       - name: Install Binaries
         run: ./hack/binaries.sh
