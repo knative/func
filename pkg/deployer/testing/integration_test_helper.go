@@ -1223,7 +1223,8 @@ func (f *Function) Handle(w http.ResponseWriter, req *http.Request) {
 `
 
 // TestInt_OperatorSync ensures that deploying with WithSyncer creates a
-// Function CR on first deploy, only annotates it on subsequent deploys, and
+// Function CR on first deploy, on subsequent deploys annotates it and keeps
+// the fields the user set, and
 // that removing the function deletes it.
 func TestInt_OperatorSync(t *testing.T, deployer fn.Deployer, remover fn.Remover, describer fn.Describer, deployerName string) {
 	t.Helper()
@@ -1337,12 +1338,22 @@ func TestInt_OperatorSync(t *testing.T, deployer fn.Deployer, remover fn.Remover
 		t.Fatalf("expected dir %q, got %q", repoDir, funcCR.Spec.Repository.Dir)
 	}
 
+	// The user sets fields func does not manage.
+	userEdit := ctrlclient.MergeFrom(funcCR.DeepCopy())
+	funcCR.Spec.Repository.AuthSecretRef = &corev1.LocalObjectReference{Name: "git-auth"}
+	funcCR.Spec.AutoUpdateMiddleware = ptr(false)
+	if err = cl.Patch(ctx, &funcCR, userEdit); err != nil {
+		t.Fatalf("setting the user's fields of the Function CR: %v", err)
+	}
+
 	// Second deploy — should only annotate, not change spec
 	f, err = client.Deploy(ctx, f, fn.WithDeploySkipBuildCheck(true))
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// Read into an empty object, so no value from before the deploy remains.
+	funcCR = v1alpha1.Function{}
 	err = cl.Get(ctx, ctrlclient.ObjectKey{Name: name, Namespace: ns}, &funcCR)
 	if err != nil {
 		t.Fatalf("expected Function CR to still exist: %v", err)
@@ -1353,6 +1364,12 @@ func TestInt_OperatorSync(t *testing.T, deployer fn.Deployer, remover fn.Remover
 	}
 	if funcCR.Spec.Repository.Revision != repoRevision {
 		t.Fatalf("expected spec revision unchanged %q, got %q", repoRevision, funcCR.Spec.Repository.Revision)
+	}
+	if ref := funcCR.Spec.Repository.AuthSecretRef; ref == nil || ref.Name != "git-auth" {
+		t.Fatalf("expected the user's repository authSecretRef to stay, got %+v", ref)
+	}
+	if v := funcCR.Spec.AutoUpdateMiddleware; v == nil || *v {
+		t.Fatalf("expected the user's autoUpdateMiddleware false to stay, got %v", v)
 	}
 
 	ts, ok := funcCR.Annotations["functions.knative.dev/last-deployed"]

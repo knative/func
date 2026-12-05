@@ -20,8 +20,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	fakeclientset "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	v1alpha1 "github.com/functions-dev/func-operator/api/v1alpha1"
 )
@@ -262,6 +264,191 @@ func TestSyncFunctionCR_WithRegistrySecret(t *testing.T) {
 	}
 	if fn.Spec.Registry.AuthSecretRef.Name != "my-func-registry-auth" {
 		t.Fatalf("expected secret name 'my-func-registry-auth', got %q", fn.Spec.Registry.AuthSecretRef.Name)
+	}
+}
+
+func getFunction(t *testing.T, cl ctrlclient.Client, name string) v1alpha1.Function {
+	t.Helper()
+	var fn v1alpha1.Function
+	if err := cl.Get(t.Context(), ctrlclient.ObjectKey{Name: name, Namespace: "default"}, &fn); err != nil {
+		t.Fatal(err)
+	}
+	return fn
+}
+
+// TestSyncFunctionCR_KeepsFieldsFuncDoesNotManage ensures an update changes
+// only the fields func manages: the repository url, revision and dir, the
+// registry Secret, and its annotation. The fields the user set, and the
+// status the operator set, stay.
+func TestSyncFunctionCR_KeepsFieldsFuncDoesNotManage(t *testing.T) {
+	existing := &v1alpha1.Function{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "my-func",
+			Namespace: "default",
+			Annotations: map[string]string{
+				"note":                 "kept",
+				lastDeployedAnnotation: "2020-01-01T00:00:00Z",
+			},
+		},
+		Spec: v1alpha1.FunctionSpec{
+			Repository: v1alpha1.FunctionSpecRepository{
+				URL:           "https://github.com/old/repo.git",
+				Revision:      "dev",
+				Dir:           "old",
+				AuthSecretRef: &v1.LocalObjectReference{Name: "git-auth"},
+			},
+			Registry: v1alpha1.FunctionSpecRegistry{
+				AuthSecretRef: &v1.LocalObjectReference{Name: "user-registry-auth"},
+			},
+			AutoUpdateMiddleware: ptr.To(false),
+		},
+		Status: v1alpha1.FunctionStatus{Name: "my-func"},
+	}
+	cl := fake.NewClientBuilder().
+		WithScheme(newScheme()).
+		WithObjects(existing).
+		WithStatusSubresource(existing).
+		Build()
+
+	for _, revision := range []string{"main", ""} {
+		err := syncFunctionCR(t.Context(), cl, fakeDiscoveryWithCRD(), SyncConfig{
+			FunctionName: "my-func",
+			Namespace:    "default",
+			RepoURL:      "https://github.com/alice/my-func.git",
+			RepoRevision: revision,
+			RepoDir:      "fn",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		fn := getFunction(t, cl, "my-func")
+		want := v1alpha1.FunctionSpec{
+			Repository: v1alpha1.FunctionSpecRepository{
+				URL:           "https://github.com/alice/my-func.git",
+				Revision:      revision,
+				Dir:           "fn",
+				AuthSecretRef: &v1.LocalObjectReference{Name: "git-auth"},
+			},
+			// With no login, a registry Secret the user named stays.
+			Registry: v1alpha1.FunctionSpecRegistry{
+				AuthSecretRef: &v1.LocalObjectReference{Name: "user-registry-auth"},
+			},
+			AutoUpdateMiddleware: ptr.To(false),
+		}
+		if !equality.Semantic.DeepEqual(fn.Spec, want) {
+			t.Errorf("revision %q: got spec %+v, want %+v", revision, fn.Spec, want)
+		}
+		if fn.Annotations["note"] != "kept" {
+			t.Errorf("revision %q: expected the user's annotation to stay, got %v", revision, fn.Annotations)
+		}
+		if ts := fn.Annotations[lastDeployedAnnotation]; ts == "2020-01-01T00:00:00Z" {
+			t.Errorf("revision %q: expected the last-deployed annotation to change, got %q", revision, ts)
+		}
+		if fn.Status.Name != "my-func" {
+			t.Errorf("revision %q: expected the status to stay, got %+v", revision, fn.Status)
+		}
+	}
+}
+
+// TestSyncFunctionCR_ManagesRegistrySecret ensures a sync with a login names
+// func's registry Secret, whoever set the reference, and one without a login
+// removes only a reference to func's own Secret.
+func TestSyncFunctionCR_ManagesRegistrySecret(t *testing.T) {
+	original := ensureSecret
+	ensureSecret = func(context.Context, v1.Secret, string) error { return nil }
+	t.Cleanup(func() { ensureSecret = original })
+
+	funcSecret := &v1.LocalObjectReference{Name: "my-func-registry-auth"}
+	userSecret := &v1.LocalObjectReference{Name: "user-registry-auth"}
+	tests := []struct {
+		name     string
+		existing *v1.LocalObjectReference
+		login    bool
+		want     *v1.LocalObjectReference
+	}{
+		{name: "login sets func's Secret", existing: nil, login: true, want: funcSecret},
+		{name: "login replaces one set by hand", existing: userSecret, login: true, want: funcSecret},
+		{name: "no login removes func's Secret", existing: funcSecret, login: false, want: nil},
+		{name: "no login keeps one set by hand", existing: userSecret, login: false, want: userSecret},
+		{name: "no login with none sets none", existing: nil, login: false, want: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			existing := &v1alpha1.Function{
+				ObjectMeta: metav1.ObjectMeta{Name: "my-func", Namespace: "default"},
+				Spec: v1alpha1.FunctionSpec{
+					Repository: v1alpha1.FunctionSpecRepository{URL: "https://github.com/alice/my-func.git"},
+					Registry:   v1alpha1.FunctionSpecRegistry{AuthSecretRef: tt.existing},
+				},
+			}
+			cl := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(existing).Build()
+
+			cfg := SyncConfig{
+				FunctionName: "my-func",
+				Namespace:    "default",
+				RepoURL:      "https://github.com/alice/my-func.git",
+				RepoDir:      ".",
+			}
+			if tt.login {
+				cfg.RegistrySecret = &v1.Secret{ObjectMeta: metav1.ObjectMeta{Name: funcSecret.Name}}
+			}
+			if err := syncFunctionCR(t.Context(), cl, fakeDiscoveryWithCRD(), cfg); err != nil {
+				t.Fatal(err)
+			}
+
+			if got := getFunction(t, cl, "my-func").Spec.Registry.AuthSecretRef; !equality.Semantic.DeepEqual(got, tt.want) {
+				t.Errorf("got registry Secret %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSyncFunctionCR_OperatorWritesInBetween ensures an update succeeds when
+// the operator writes the CR's status after the sync read it.
+func TestSyncFunctionCR_OperatorWritesInBetween(t *testing.T) {
+	existing := &v1alpha1.Function{
+		ObjectMeta: metav1.ObjectMeta{Name: "my-func", Namespace: "default"},
+		Spec: v1alpha1.FunctionSpec{
+			Repository: v1alpha1.FunctionSpecRepository{URL: "https://github.com/old/repo.git"},
+		},
+	}
+	cl := fake.NewClientBuilder().
+		WithScheme(newScheme()).
+		WithObjects(existing).
+		WithStatusSubresource(existing).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+				operator := &v1alpha1.Function{}
+				if err := c.Get(ctx, ctrlclient.ObjectKeyFromObject(obj), operator); err != nil {
+					return err
+				}
+				operator.Status.Name = "my-func"
+				if err := c.Status().Update(ctx, operator); err != nil {
+					return err
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		}).
+		Build()
+
+	err := syncFunctionCR(t.Context(), cl, fakeDiscoveryWithCRD(), SyncConfig{
+		FunctionName: "my-func",
+		Namespace:    "default",
+		RepoURL:      "https://github.com/alice/my-func.git",
+		RepoRevision: "main",
+		RepoDir:      ".",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fn := getFunction(t, cl, "my-func")
+	if fn.Spec.Repository.URL != "https://github.com/alice/my-func.git" {
+		t.Errorf("expected the repository url to be updated, got %q", fn.Spec.Repository.URL)
+	}
+	if fn.Status.Name != "my-func" {
+		t.Errorf("expected the operator's status to stay, got %+v", fn.Status)
 	}
 }
 
