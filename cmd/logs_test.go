@@ -11,9 +11,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"knative.dev/func/pkg/deployers"
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
-	"knative.dev/func/pkg/knative"
 	"knative.dev/func/pkg/mock"
 	. "knative.dev/func/pkg/testing"
 )
@@ -40,7 +40,7 @@ func TestLogs_CommandStructure(t *testing.T) {
 	}
 
 	// Check that required flags exist
-	flags := []string{"name", "namespace", "path", "since", "tail", "follow", "verbose"}
+	flags := []string{"name", "namespace", "path", "since", "tail", "follow", "container", "verbose"}
 	for _, flag := range flags {
 		if logsCmd.Flags().Lookup(flag) == nil {
 			t.Errorf("expected flag '%s' to exist", flag)
@@ -48,52 +48,23 @@ func TestLogs_CommandStructure(t *testing.T) {
 	}
 }
 
-// TestLogs_ConfigValidation tests the configuration validation
-func TestLogs_ConfigValidation(t *testing.T) {
-	tests := []struct {
-		name      string
-		cfg       logsConfig
-		wantError bool
-	}{
-		{
-			name: "valid config with name",
-			cfg: logsConfig{
-				Name:      "my-function",
-				Namespace: "default",
-				Since:     "5m",
-			},
-			wantError: false,
-		},
-		{
-			name: "valid config with path",
-			cfg: logsConfig{
-				Path:      "./testdata",
-				Namespace: "default",
-				Since:     "1h",
-			},
-			wantError: false,
-		},
-		{
-			name: "valid config with default since",
-			cfg: logsConfig{
-				Name:      "my-function",
-				Namespace: "default",
-				Since:     "1m",
-			},
-			wantError: false,
-		},
-	}
+// TestLogs_NameAndPath ensures a function is not chosen both by name and by
+// path, which can name two different functions.
+func TestLogs_NameAndPath(t *testing.T) {
+	_ = FromTempDirectory(t)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			// Basic validation - just ensure the config structure is valid
-			if tt.cfg.Name == "" && tt.cfg.Path == "" {
-				t.Error("config should have either name or path")
-			}
-			if tt.cfg.Namespace == "" {
-				t.Error("namespace should not be empty")
-			}
-		})
+	gathered := false
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
+		gathered = true
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{"--name", "myfunc", "--path", "."})
+
+	if err := cmd.Execute(); !errors.Is(err, ErrNameAndPathConflict) {
+		t.Errorf("expected ErrNameAndPathConflict, got %v", err)
+	}
+	if gathered {
+		t.Error("expected no logs to be gathered")
 	}
 }
 
@@ -125,9 +96,9 @@ func TestLogs_SuggestFor(t *testing.T) {
 	}
 }
 
-// knativeDescriber returns a describer which reports a deployed function
-// deployed with the Knative deployer.
-func knativeDescriber() *mock.Describer {
+// deployedDescriber returns a describer which reports a function deployed with
+// the given deployer.
+func deployedDescriber(deployer string) *mock.Describer {
 	describer := mock.NewDescriber()
 	describer.DescribeFn = func(_ context.Context, name, _ string) (fn.Instance, error) {
 		return fn.Instance{
@@ -135,7 +106,7 @@ func knativeDescriber() *mock.Describer {
 			Namespace: "default",
 			// That of the latest revision, as the Knative describer reports it.
 			Image:    "example.com/myfunc@sha256:" + strings.Repeat("a", 64),
-			Deployer: "knative",
+			Deployer: deployer,
 		}, nil
 	}
 	return describer
@@ -144,13 +115,37 @@ func knativeDescriber() *mock.Describer {
 // int64Ptr returns a pointer to the given value.
 func int64Ptr(i int64) *int64 { return &i }
 
-// newTestLogsCmd returns a logs command whose logs are gathered by the given
-// function rather than from a cluster.
-func newTestLogsCmd(gather logGatherer, out, errOut io.Writer) *cobra.Command {
-	cmd := newLogsCmd(NewTestClient(fn.WithDescribers(knativeDescriber())), gather)
+// newTestLogsCmd returns a logs command which finds functions with the given
+// describer and reads their logs with gather, rather than from a cluster.
+func newTestLogsCmd(describer *mock.Describer, gather logGatherer, out, errOut io.Writer) *cobra.Command {
+	cmd := newLogsCmd(NewTestClient(fn.WithDescribers(describer)), gather)
 	cmd.SetOut(out)
 	cmd.SetErr(errOut)
 	return cmd
+}
+
+// recordingDescriber returns a mock describer which reports a function deployed
+// with the given deployer, in the namespace it is asked to look in, and which
+// records the name and namespace it is asked about.  The command works these
+// out from its flags only when it runs, so they are written through the given
+// pointers during Execute, for the test to read afterwards.
+func recordingDescriber(deployer string, name, namespace *string) *mock.Describer {
+	describer := mock.NewDescriber()
+	describer.DescribeFn = func(_ context.Context, n, ns string) (fn.Instance, error) {
+		*name, *namespace = n, ns
+		return fn.Instance{Name: n, Namespace: ns, Deployer: deployer}, nil
+	}
+	return describer
+}
+
+// initFunction writes a function named myfunc to root.
+func initFunction(t *testing.T, root string) fn.Function {
+	t.Helper()
+	f, err := fn.New().Init(fn.Function{Name: "myfunc", Runtime: "go", Registry: TestRegistry, Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
 }
 
 // TestLogs_DefaultSnapshot ensures that, absent --follow, logs are written and
@@ -159,9 +154,9 @@ func newTestLogsCmd(gather logGatherer, out, errOut io.Writer) *cobra.Command {
 func TestLogs_DefaultSnapshot(t *testing.T) {
 	_ = FromTempDirectory(t)
 
-	var opts knative.LogsOptions
+	var opts k8s.PodLogsOptions
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
-	cmd := newTestLogsCmd(func(ctx context.Context, o knative.LogsOptions, out io.Writer) error {
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(ctx context.Context, o k8s.PodLogsOptions, out io.Writer) error {
 		opts = o
 		if o.Follow { // would block indefinitely in the real implementation
 			<-ctx.Done()
@@ -200,14 +195,14 @@ func TestLogs_DefaultSnapshot(t *testing.T) {
 func TestLogs_Follow(t *testing.T) {
 	_ = FromTempDirectory(t)
 
-	var opts knative.LogsOptions
+	var opts k8s.PodLogsOptions
 	started := make(chan struct{})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
-	cmd := newTestLogsCmd(func(ctx context.Context, o knative.LogsOptions, out io.Writer) error {
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(ctx context.Context, o k8s.PodLogsOptions, out io.Writer) error {
 		opts = o
 		close(started)
 		<-ctx.Done()
@@ -269,8 +264,8 @@ func TestLogs_Window(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_ = FromTempDirectory(t)
 
-			var opts knative.LogsOptions
-			cmd := newTestLogsCmd(func(_ context.Context, o knative.LogsOptions, _ io.Writer) error {
+			var opts k8s.PodLogsOptions
+			cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(_ context.Context, o k8s.PodLogsOptions, _ io.Writer) error {
 				opts = o
 				return nil
 			}, &bytes.Buffer{}, &bytes.Buffer{})
@@ -308,7 +303,7 @@ func TestLogs_NoPods(t *testing.T) {
 	_ = FromTempDirectory(t)
 
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
-	cmd := newTestLogsCmd(func(_ context.Context, _ knative.LogsOptions, _ io.Writer) error {
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
 		return k8s.ErrNoMatchingPods
 	}, stdout, stderr)
 	cmd.SetArgs([]string{"--name", "myfunc"})
@@ -330,7 +325,7 @@ func TestLogs_PartialLogs(t *testing.T) {
 	_ = FromTempDirectory(t)
 
 	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
-	cmd := newTestLogsCmd(func(_ context.Context, _ knative.LogsOptions, out io.Writer) error {
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(_ context.Context, _ k8s.PodLogsOptions, out io.Writer) error {
 		_, _ = out.Write([]byte("log line\n"))
 		return &k8s.PartialLogsError{Err: errors.New("pod is terminating")}
 	}, stdout, stderr)
@@ -351,7 +346,7 @@ func TestLogs_PartialLogs(t *testing.T) {
 func TestLogs_Failure(t *testing.T) {
 	_ = FromTempDirectory(t)
 
-	cmd := newTestLogsCmd(func(_ context.Context, _ knative.LogsOptions, _ io.Writer) error {
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
 		return errors.New("forbidden")
 	}, &bytes.Buffer{}, &bytes.Buffer{})
 	cmd.SetArgs([]string{"--name", "myfunc"})
@@ -368,8 +363,8 @@ func TestLogs_Failure(t *testing.T) {
 func TestLogs_ImageNotFiltered(t *testing.T) {
 	_ = FromTempDirectory(t)
 
-	var opts knative.LogsOptions
-	cmd := newTestLogsCmd(func(_ context.Context, o knative.LogsOptions, _ io.Writer) error {
+	var opts k8s.PodLogsOptions
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(_ context.Context, o k8s.PodLogsOptions, _ io.Writer) error {
 		opts = o
 		return nil
 	}, &bytes.Buffer{}, &bytes.Buffer{})
@@ -390,11 +385,11 @@ func TestLogs_FollowEnv(t *testing.T) {
 	_ = FromTempDirectory(t)
 	t.Setenv("FUNC_FOLLOW", "true")
 
-	var opts knative.LogsOptions
+	var opts k8s.PodLogsOptions
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	cmd := newTestLogsCmd(func(ctx context.Context, o knative.LogsOptions, _ io.Writer) error {
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(ctx context.Context, o k8s.PodLogsOptions, _ io.Writer) error {
 		opts = o
 		cancel()
 		return ctx.Err()
@@ -406,5 +401,303 @@ func TestLogs_FollowEnv(t *testing.T) {
 	}
 	if !opts.Follow {
 		t.Error("expected FUNC_FOLLOW to enable following")
+	}
+}
+
+// TestLogs_Deployers ensures the logs of the function's own container are
+// gathered from the pods of the function, whichever deployer created them.
+// Knative labels the pods of a service with its name; the raw deployer, and the
+// keda deployer which deploys through it, label them with the function's name.
+func TestLogs_Deployers(t *testing.T) {
+	knativePods := "serving.knative.dev/service=myfunc"
+	functionPods := "boson.dev/function=true,function.knative.dev/name=myfunc"
+	wantSelectors := map[string]string{
+		deployers.Knative:    knativePods,
+		deployers.Kubernetes: functionPods,
+		deployers.Keda:       functionPods,
+	}
+
+	for _, deployer := range []string{deployers.Knative, deployers.Kubernetes, deployers.Keda} {
+		want := wantSelectors[deployer]
+		t.Run(deployer, func(t *testing.T) {
+			_ = FromTempDirectory(t)
+
+			var opts k8s.PodLogsOptions
+			stdout := &bytes.Buffer{}
+			cmd := newTestLogsCmd(deployedDescriber(deployer), func(_ context.Context, o k8s.PodLogsOptions, out io.Writer) error {
+				opts = o
+				_, err := out.Write([]byte("log line\n"))
+				return err
+			}, stdout, &bytes.Buffer{})
+			cmd.SetArgs([]string{"--name", "myfunc"})
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if opts.LabelSelector != want {
+				t.Errorf("expected selector %q, got %q", want, opts.LabelSelector)
+			}
+			if opts.Namespace != "default" {
+				t.Errorf("expected namespace %q, got %q", "default", opts.Namespace)
+			}
+			if opts.Container != "user-container" {
+				t.Errorf("expected the logs of user-container, got those of %q", opts.Container)
+			}
+			if stdout.String() != "log line\n" {
+				t.Errorf("expected the gathered logs on stdout, got %q", stdout.String())
+			}
+		})
+	}
+}
+
+// TestLogs_Sidecar ensures --container gathers the logs of a sidecar rather
+// than those of the function, such as those of the Kafka runtime which runs
+// beside a function consuming from Kafka.
+func TestLogs_Sidecar(t *testing.T) {
+	_ = FromTempDirectory(t)
+
+	var opts k8s.PodLogsOptions
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Keda), func(_ context.Context, o k8s.PodLogsOptions, _ io.Writer) error {
+		opts = o
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{"--name", "myfunc", "--container", "kafka-runtime"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if opts.Container != "kafka-runtime" {
+		t.Errorf("expected the logs of kafka-runtime, got those of %q", opts.Container)
+	}
+	want := "boson.dev/function=true,function.knative.dev/name=myfunc"
+	if opts.LabelSelector != want {
+		t.Errorf("expected selector %q, got %q", want, opts.LabelSelector)
+	}
+}
+
+// TestLogs_ContainerEnv ensures the container can be chosen by environment,
+// and that --container overrides it, as the MCP logs tool relies on.
+func TestLogs_ContainerEnv(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "env", args: []string{"--name", "myfunc"}, want: "kafka-runtime"},
+		{name: "flag over env", args: []string{"--name", "myfunc", "--container", "user-container"}, want: "user-container"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_ = FromTempDirectory(t)
+			t.Setenv("FUNC_CONTAINER", "kafka-runtime")
+
+			var opts k8s.PodLogsOptions
+			cmd := newTestLogsCmd(deployedDescriber(deployers.Keda), func(_ context.Context, o k8s.PodLogsOptions, _ io.Writer) error {
+				opts = o
+				return nil
+			}, &bytes.Buffer{}, &bytes.Buffer{})
+			cmd.SetArgs(tt.args)
+
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			if opts.Container != tt.want {
+				t.Errorf("expected container %q, got %q", tt.want, opts.Container)
+			}
+		})
+	}
+}
+
+// TestLogs_UnknownDeployer ensures the logs of a function deployed by a
+// deployer the command does not know, or none, are refused rather than
+// gathered with a selector which matches none of its pods.
+func TestLogs_UnknownDeployer(t *testing.T) {
+	tests := []struct {
+		deployer string
+		want     string
+	}{
+		{deployer: "unknown", want: `does not support the "unknown" deployer`},
+		{deployer: "", want: `cannot tell which deployer deployed "myfunc"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.deployer, func(t *testing.T) {
+			_ = FromTempDirectory(t)
+
+			gathered := false
+			cmd := newTestLogsCmd(deployedDescriber(tt.deployer), func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
+				gathered = true
+				return nil
+			}, &bytes.Buffer{}, &bytes.Buffer{})
+			cmd.SetArgs([]string{"--name", "myfunc"})
+
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("expected the error to say %q, got %v", tt.want, err)
+			}
+			if gathered {
+				t.Error("expected no logs to be gathered")
+			}
+		})
+	}
+}
+
+// TestLogs_Namespace ensures a function given by --name is looked for, and its
+// logs gathered, in the namespace given by --namespace.
+func TestLogs_Namespace(t *testing.T) {
+	_ = FromTempDirectory(t)
+
+	var name, namespace string
+	var opts k8s.PodLogsOptions
+	cmd := newTestLogsCmd(recordingDescriber(deployers.Default, &name, &namespace), func(_ context.Context, o k8s.PodLogsOptions, _ io.Writer) error {
+		opts = o
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{"--name", "myfunc", "--namespace", "other"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if name != "myfunc" || namespace != "other" {
+		t.Errorf("expected myfunc to be looked for in other, got %q in %q", name, namespace)
+	}
+	if opts.Namespace != "other" {
+		t.Errorf("expected the logs of pods in other, got those in %q", opts.Namespace)
+	}
+}
+
+// TestLogs_Path ensures the function in a directory is looked for by its name
+// where it was last deployed, and that its pods are chosen by the deployer the
+// cluster reports.
+func TestLogs_Path(t *testing.T) {
+	f := initFunction(t, FromTempDirectory(t))
+	f.Deploy.Namespace = "deployed"
+	if err := f.Write(); err != nil {
+		t.Fatal(err)
+	}
+
+	var name, namespace string
+	var opts k8s.PodLogsOptions
+	cmd := newTestLogsCmd(recordingDescriber(deployers.Kubernetes, &name, &namespace), func(_ context.Context, o k8s.PodLogsOptions, _ io.Writer) error {
+		opts = o
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if name != "myfunc" || namespace != "deployed" {
+		t.Errorf("expected myfunc to be looked for in deployed, got %q in %q", name, namespace)
+	}
+	if opts.Namespace != "deployed" {
+		t.Errorf("expected the logs of pods in deployed, got those in %q", opts.Namespace)
+	}
+	if want := "boson.dev/function=true,function.knative.dev/name=myfunc"; opts.LabelSelector != want {
+		t.Errorf("expected selector %q, got %q", want, opts.LabelSelector)
+	}
+}
+
+// TestLogs_NamespaceWithoutName ensures --namespace without --name is refused,
+// as describe and delete refuse it: the function in a directory is looked for
+// where it was last deployed, whatever --namespace says.
+func TestLogs_NamespaceWithoutName(t *testing.T) {
+	_ = initFunction(t, FromTempDirectory(t))
+
+	describer := mock.NewDescriber()
+	gathered := false
+	cmd := newTestLogsCmd(describer, func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
+		gathered = true
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{"--namespace", "other"})
+
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "must also specify a name") {
+		t.Errorf("expected --namespace without --name to be refused, got %v", err)
+	}
+	if describer.DescribeInvoked || gathered {
+		t.Error("expected the cluster not to be asked")
+	}
+}
+
+// TestLogs_NotInitialized ensures a directory which holds no function is
+// reported as such, without asking the cluster about it.
+func TestLogs_NotInitialized(t *testing.T) {
+	_ = FromTempDirectory(t)
+
+	describer := mock.NewDescriber()
+	gathered := false
+	cmd := newTestLogsCmd(describer, func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
+		gathered = true
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{})
+
+	var notInitialized *ErrNotInitialized
+	if err := cmd.Execute(); !errors.As(err, &notInitialized) {
+		t.Errorf("expected ErrNotInitialized, got %v", err)
+	}
+	if describer.DescribeInvoked {
+		t.Error("expected the cluster not to be asked about the function")
+	}
+	if gathered {
+		t.Error("expected no logs to be gathered")
+	}
+}
+
+// TestLogs_DescribeFailure ensures a function the cluster cannot describe,
+// such as one which is not deployed, is an error, and that no logs are
+// gathered.
+func TestLogs_DescribeFailure(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "by name", args: []string{"--name", "myfunc"}},
+		{name: "by path", args: []string{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_ = initFunction(t, FromTempDirectory(t))
+
+			describer := mock.NewDescriber()
+			describer.DescribeFn = func(context.Context, string, string) (fn.Instance, error) {
+				return fn.Instance{}, errors.New("not found")
+			}
+			gathered := false
+			cmd := newTestLogsCmd(describer, func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
+				gathered = true
+				return nil
+			}, &bytes.Buffer{}, &bytes.Buffer{})
+			cmd.SetArgs(tt.args)
+
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "not found") {
+				t.Errorf("expected the describe error, got %v", err)
+			}
+			if gathered {
+				t.Error("expected no logs to be gathered")
+			}
+		})
+	}
+}
+
+// TestLogs_InvalidSince ensures a --since which is not a duration is refused
+// before any logs are gathered.
+func TestLogs_InvalidSince(t *testing.T) {
+	_ = FromTempDirectory(t)
+
+	gathered := false
+	cmd := newTestLogsCmd(deployedDescriber(deployers.Default), func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
+		gathered = true
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{"--name", "myfunc", "--since", "5 minutes"})
+
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--since") {
+		t.Errorf("expected the duration to be refused, got %v", err)
+	}
+	if gathered {
+		t.Error("expected no logs to be gathered")
 	}
 }

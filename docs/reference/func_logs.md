@@ -14,8 +14,9 @@ When more than one pod is serving the function, each line is prefixed with the
 pod it came from. A function which has scaled to zero has no pods, and thus no
 logs to print.
 
-Only functions deployed with the default Knative deployer are currently
-supported.
+A function which consumes from Kafka runs the Kafka runtime in a sidecar
+container beside it. Use --container kafka-runtime to print the logs of that
+sidecar rather than those of the function.
 
 
 ```
@@ -35,8 +36,8 @@ func logs -f
 # Print logs for a function by name
 func logs --name my-function
 
-# Print logs from a specific namespace
-func logs --namespace my-namespace
+# Print logs for a function by name in a specific namespace
+func logs --name my-function --namespace my-namespace
 
 # Print logs of a specific time window
 func logs --since 5m
@@ -47,15 +48,19 @@ func logs --tail 20
 # Stream logs, starting with those of the last 5 minutes
 func logs -f --since 5m
 
+# Print the logs of the Kafka runtime sidecar
+func logs --container kafka-runtime
+
 ```
 
 ### Options
 
 ```
+      --container string       Container whose logs to print. Defaults to that of the function; kafka-runtime is the Kafka runtime sidecar ($FUNC_CONTAINER) (default "user-container")
   -f, --follow[=true|false]    Stream logs until interrupted rather than printing and exiting ($FUNC_FOLLOW)
   -h, --help[=true|false]      help for logs
       --name string            Name of the function to get logs from ($FUNC_NAME)
-  -n, --namespace string       The namespace of the function ($FUNC_NAMESPACE) (default "default")
+  -n, --namespace string       The namespace in which to look for the function given by --name ($FUNC_NAMESPACE) (default "default")
   -p, --path string            Path to the function.  Default is current directory ($FUNC_PATH)
       --since string           Return logs newer than a relative duration like 5s, 2m, or 3h. Defaults to all available logs, or to the last minute when following without --tail ($FUNC_SINCE)
       --tail int               Number of most recent log lines to return per pod. Unlimited if negative ($FUNC_TAIL) (default -1)
