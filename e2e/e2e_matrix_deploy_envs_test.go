@@ -45,6 +45,7 @@ func TestMatrix_Deploy_Envs(t *testing.T) {
 		if err := newCmd(t, initArgs...).Run(); err != nil {
 			t.Fatalf("Failed to create %s function with %s template: %v", runtime, template, err)
 		}
+		disableNpmAudit(t, root, runtime)
 
 		writeEnvEcho(t, root, runtime)
 
