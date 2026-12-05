@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -1527,7 +1528,7 @@ func ParseFuncIgnore(root string) []string {
 //
 //	"/foo" — root-relative; matches that exact path and everything beneath it.
 //	"foo/" — trailing slash stripped, then matched as basename.
-//	"*.tmp" — glob; matched against basename and full relative path (filepath.Match semantics).
+//	"*.tmp" — glob; matched against basename and full relative path, with "/" as the separator.
 //	"foo" — basename; matches any entry named "foo" at any depth.
 //
 // Used by Fingerprint and the OCI builder. Known differences from other builders:
@@ -1550,10 +1551,11 @@ func IsIgnored(relPath string, userPatterns []string) bool {
 			continue
 		}
 		pattern = strings.TrimSuffix(pattern, "/")
-		if matched, _ := filepath.Match(pattern, base); matched {
+		if matched, _ := path.Match(pattern, base); matched {
 			return true
 		}
-		if matched, _ := filepath.Match(pattern, relPath); matched {
+		// Patterns use forward slashes, so match the slash form of the path.
+		if matched, _ := path.Match(pattern, slashRel); matched {
 			return true
 		}
 	}
