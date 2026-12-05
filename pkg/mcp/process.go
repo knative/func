@@ -218,6 +218,10 @@ func scanForReady(r io.ReadCloser, tail *tailBuffer, ready chan<- readyResult) {
 			}
 		}
 	}
+	// Keep draining after the scanner stops, e.g. on a line longer than its
+	// 1 MiB limit. Closing the pipe early would make the child's next write
+	// fail with SIGPIPE and stop the run.
+	_, _ = io.Copy(io.Discard, r)
 }
 
 // parseReadyLine attempts to parse line as the --json readiness output.

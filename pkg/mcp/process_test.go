@@ -456,3 +456,44 @@ func TestDefaultProcessStarter_ExitsBeforeReadyIncludesStderr(t *testing.T) {
 		t.Fatalf("expected stderr output in the error, got: %v", err)
 	}
 }
+
+// TestDefaultProcessStarter_LongStdoutLine verifies that a stdout line longer
+// than the scanner's 1 MiB limit does not stop the process. Stdout must keep
+// being drained, or the process's next write fails with SIGPIPE.
+func TestDefaultProcessStarter_LongStdoutLine(t *testing.T) {
+	script := writeTestScript(t, 0)
+	marker := filepath.Join(t.TempDir(), "still-running")
+	body := "#!/bin/sh\ntrap 'exit 0' TERM\n" +
+		"echo '{\"host\":\"127.0.0.1\",\"port\":\"9999\"}'\n" +
+		"head -c 2000000 /dev/zero | tr '\\0' x; echo\n" +
+		"echo after-long-line\n" +
+		"touch '" + marker + "'\n" +
+		"while true; do sleep 1; done\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	starter := newTestStarter(t, script)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	_, _, _, stop, exited, err := starter.Start(ctx, "run")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	defer func() { _ = stop() }()
+
+	deadline := time.After(5 * time.Second)
+	for {
+		if _, err := os.Stat(marker); err == nil {
+			return // still running and writing after the long line
+		}
+		select {
+		case <-exited:
+			t.Fatal("process exited after writing a stdout line over 1 MiB")
+		case <-deadline:
+			t.Fatal("process did not write past the long line")
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
