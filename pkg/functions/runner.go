@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 )
 
@@ -35,7 +36,7 @@ func newDefaultRunner(client *Client, out, err io.Writer) *defaultRunner {
 	}
 }
 
-func (r *defaultRunner) Run(ctx context.Context, f Function, address string, startTimeout time.Duration) (job *Job, err error) {
+func (r *defaultRunner) Run(ctx context.Context, f Function, address string, startTimeout time.Duration) (*Job, error) {
 	var (
 		runFn   func() error
 		verbose = r.client.verbose
@@ -47,42 +48,66 @@ func (r *defaultRunner) Run(ctx context.Context, f Function, address string, sta
 	explicitPort := address != ""
 
 	if address != "" {
-		var err error
-		host, port, err = net.SplitHostPort(address)
-		if err != nil {
-			return nil, fmt.Errorf("invalid address format '%s': %w", address, err)
+		var splitErr error
+		host, port, splitErr = net.SplitHostPort(address)
+		if splitErr != nil {
+			return nil, fmt.Errorf("invalid address format '%s': %w", address, splitErr)
 		}
 	}
 
+	var err error
 	port, err = choosePort(host, port, explicitPort)
 	if err != nil {
 		return nil, fmt.Errorf("cannot choose port: %w", err)
 	}
 
-	// Job contains metadata and references for the running function.
-	job, err = NewJob(f, host, port, nil, nil, verbose)
-	if err != nil {
-		return
+	runCtx, cancelRun := context.WithCancel(ctx)
+	var (
+		stopOnce   sync.Once
+		createdJob *Job
+	)
+	onStop := func() error {
+		stopOnce.Do(func() {
+			cancelRun()
+			if createdJob != nil && createdJob.procDone != nil {
+				<-createdJob.procDone
+			}
+		})
+		return nil
 	}
 
+	// Job contains metadata and references for the running function.
+	job, err := NewJob(f, host, port, nil, onStop, verbose)
+	if err != nil {
+		cancelRun()
+		return nil, err
+	}
+	createdJob = job
+
 	// Scaffold the function such that it can be run.
-	if err = r.client.Scaffold(ctx, f, job.Dir()); err != nil {
-		return
+	if err = r.client.Scaffold(runCtx, f, job.Dir()); err != nil {
+		_ = job.Stop()
+		return nil, err
 	}
 
 	// Runner for the Function's runtime.
-	if runFn, err = getRunFunc(ctx, job); err != nil {
-		return
+	if runFn, err = getRunFunc(runCtx, job); err != nil {
+		_ = job.Stop()
+		return nil, err
 	}
 
 	// Run the scaffolded function asynchronously.
 	if err = runFn(); err != nil {
-		return
+		_ = job.Stop()
+		return nil, err
 	}
 
 	// Wait for it to become available before returning the metadata.
-	err = waitFor(ctx, job, startTimeout)
-	return
+	if err = waitFor(ctx, job, startTimeout); err != nil {
+		_ = job.Stop()
+		return nil, err
+	}
+	return job, nil
 }
 
 // getRunFunc returns a function which will run the user's Function based on
@@ -190,8 +215,14 @@ func runGo(ctx context.Context, job *Job) (err error) {
 
 	// Running asynchronously allows for the client Run method to return
 	// metadata about the running function such as its chosen port.
+	done := make(chan struct{})
+	job.procDone = done
 	go func() {
-		job.Errors <- cmd.Run()
+		defer close(done)
+		runErr := cmd.Run()
+		if job.Errors != nil {
+			job.Errors <- runErr
+		}
 	}()
 	return
 }
@@ -274,15 +305,15 @@ func runPython(ctx context.Context, job *Job) (err error) {
 
 	// Running asynchronously allows for the client Run method to return
 	// metadata about the running function such as its chosen port.
+	done := make(chan struct{})
+	job.procDone = done
 	go func() {
-		job.Errors <- cmd.Run()
+		defer close(done)
+		runErr := cmd.Run()
+		if job.Errors != nil {
+			job.Errors <- runErr
+		}
 	}()
-
-	// TODO(enhancement):  context cancellation such that we can both
-	// signal the running command process to complete (thus triggering the
-	// .Stop lifecycle handling event) and allow the following cleanup task
-	// to be run. For now just wait a moment and then immediately clean up...
-	// creating a racing condition.
 
 	return
 }
@@ -357,22 +388,54 @@ func waitFor(ctx context.Context, job *Job, timeout time.Duration) error {
 		fmt.Printf("Waiting for %v\n", uri)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 
+	contextErr := func() error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return ErrRunTimeout{timeout}
+		}
+		return ErrContextCanceled
+	}
+
+	procExitErr := func(procErr error) error {
+		if ctx.Err() != nil {
+			return contextErr()
+		}
+		if procErr != nil {
+			return fmt.Errorf("function exited before becoming ready: %w", procErr)
+		}
+		return errors.New("function exited before becoming ready")
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
 	for {
+		select {
+		case procErr := <-job.Errors:
+			return procExitErr(procErr)
+		case <-ctx.Done():
+			return contextErr()
+		default:
+		}
+
 		ok, err := isReady(ctx, uri, timeout, job.verbose)
 		if ok || err != nil {
 			return err
 		}
 
 		select {
+		case procErr := <-job.Errors:
+			return procExitErr(procErr)
 		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return ErrRunTimeout{timeout}
-			}
-			return ErrContextCanceled
-		case <-time.After(interval):
+			return contextErr()
+		case <-ticker.C:
 			continue
 		}
 	}
