@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -13,69 +15,101 @@ import (
 	"knative.dev/func/pkg/mcp/mock"
 )
 
+// functionStateURI returns the func://function resource URI for the given
+// path, percent-encoding everything except RFC 3986 unreserved characters
+// (as RFC 6570 form-style query expansion does).
+func functionStateURI(path string) string {
+	var b strings.Builder
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		if ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') ||
+			c == '-' || c == '.' || c == '_' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return "func://function?path=" + b.String()
+}
+
+// readResourceText reads a resource and returns its single content.
+func readResourceText(t *testing.T, client *mcp.ClientSession, uri string) *mcp.ResourceContents {
+	t.Helper()
+	result, err := client.ReadResource(t.Context(), &mcp.ReadResourceParams{URI: uri})
+	if err != nil {
+		t.Fatalf("reading %q: %v", uri, err)
+	}
+	if len(result.Contents) != 1 {
+		t.Fatalf("expected 1 content, got %d", len(result.Contents))
+	}
+	return result.Contents[0]
+}
+
+// TestResource_FunctionState verifies that func://function reads the
+// Function at the given path rather than the server's working directory.
 func TestResource_FunctionState(t *testing.T) {
 	root := t.TempDir()
+	appA := filepath.Join(root, "app-a")
+	appB := filepath.Join(root, "app-b")
+	empty := filepath.Join(root, "empty")
+	for _, dir := range []string{appA, appB, empty} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []fn.Function{
+		{Name: "app-a", Runtime: "go", Registry: "quay.io/user", Root: appA},
+		{Name: "app-b", Runtime: "go", Registry: "quay.io/user", Root: appB},
+	} {
+		if _, err := fn.New().Init(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Start the server inside a different Function (app-a), so a handler
+	// that reads the working directory would return the wrong Function.
 	cwd, _ := os.Getwd()
 	t.Cleanup(func() { _ = os.Chdir(cwd) }) // Change back out before cleanup on Windows
-	_ = os.Chdir(root)
+	_ = os.Chdir(appA)
 
 	client, _, err := newTestPair(t)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Test case 1: Error when no Function exists in working directory
-	result, err := client.ReadResource(t.Context(), &mcp.ReadResourceParams{
-		URI: "func://function",
-	})
-	if err != nil {
-		t.Fatal(err)
+	// Errors are returned as text/plain content.
+	errorCases := []struct {
+		name string
+		uri  string
+		want string
+	}{
+		{"no path", "func://function", "path must be absolute"},
+		{"relative path", "func://function?path=app-b", "path must be absolute"},
+		{"no Function at path", functionStateURI(empty), "no Function found"},
 	}
-	if len(result.Contents) != 1 {
-		t.Fatalf("expected 1 content, got %d", len(result.Contents))
-	}
-	content := result.Contents[0]
-	if content.MIMEType != "text/plain" {
-		t.Fatalf("expected MIME type 'text/plain' for error, got %q", content.MIMEType)
-	}
-	if !strings.Contains(content.Text, "no Function found") {
-		t.Fatalf("expected error message to contain 'no Function found', got: %s", content.Text)
-	}
-
-	// Test case 2: Success when Function exists
-
-	// Initialize a function in the current directory
-	f := fn.Function{
-		Name:     "my-function",
-		Runtime:  "go",
-		Registry: "quay.io/user",
-		Root:     ".",
-	}
-	if _, err := fn.New().Init(f); err != nil {
-		t.Fatal(err)
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			content := readResourceText(t, client, tc.uri)
+			if content.MIMEType != "text/plain" {
+				t.Fatalf("expected MIME type 'text/plain' for error, got %q", content.MIMEType)
+			}
+			if !strings.Contains(content.Text, tc.want) {
+				t.Fatalf("expected error message to contain %q, got: %s", tc.want, content.Text)
+			}
+		})
 	}
 
-	result, err = client.ReadResource(t.Context(), &mcp.ReadResourceParams{
-		URI: "func://function",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Contents) != 1 {
-		t.Fatalf("expected 1 content, got %d", len(result.Contents))
-	}
-	content = result.Contents[0]
+	// Success: the Function at the given path, not the working directory.
+	content := readResourceText(t, client, functionStateURI(appB))
 	if content.MIMEType != "application/json" {
 		t.Fatalf("expected MIME type 'application/json', got %q", content.MIMEType)
 	}
-
-	// Unmarshal and validate the function state
 	var state fn.Function
 	if err := json.Unmarshal([]byte(content.Text), &state); err != nil {
 		t.Fatalf("failed to unmarshal function state: %v", err)
 	}
-	if state.Name != "my-function" {
-		t.Fatalf("expected Name='my-function', got %q", state.Name)
+	if state.Name != "app-b" {
+		t.Fatalf("expected Name='app-b' (from path), got %q", state.Name)
 	}
 	if state.Runtime != "go" {
 		t.Fatalf("expected Runtime='go', got %q", state.Runtime)
