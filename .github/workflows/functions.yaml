@@ -508,6 +508,28 @@ jobs:
       # against ~50 s on the containerd store (buildpacks/pack#2272).
       - uses: ./.github/actions/docker-classic-store
 
+      # DIAGNOSTIC (temporary, drop before merge): how fast is this runner,
+      # and what does npm's audit cost here? Same command took 23.4 s with
+      # audit and 1.7 s without on an Intel Core Ultra 7 265KF.
+      - name: "DIAGNOSTIC: runner and npm audit"
+        continue-on-error: true
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)|MHz|Thread|Core'
+          echo "nproc: $(nproc)"
+          free -h
+          docker info -f 'docker {{.ServerVersion}} driver={{.Driver}}'
+          if [ "${{ matrix.runtime }}" = typescript ]; then
+            docker pull -q node:24.22.1
+            for audit in true false; do
+              app="$(mktemp -d)"
+              cp -r templates/typescript/http/. "$app/"
+              echo "--- npm ci --audit=$audit (cold cache)"
+              docker run --rm --network host -v "$app:/app" -w /app node:24.22.1 \
+                npm ci --audit="$audit" --timing --cache /tmp/npm-cache 2>&1 \
+                | grep -E 'added [0-9]+ packages|timing (command:ci|reify:unpack|auditReport:init) Completed'
+            done
+          fi
+
         # Install Toolchain Being Tested
       - name: Setup Python
         if: matrix.runtime == 'python'
