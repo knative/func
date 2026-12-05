@@ -139,6 +139,113 @@ func TestSyncFunctionCR_UpdateExistingByMetadataName(t *testing.T) {
 	if fn.Spec.Repository.Revision != "main" {
 		t.Fatalf("expected revision to be updated, but got %q", fn.Spec.Repository.Revision)
 	}
+	if fn.Spec.Repository.Dir != "subfolder" {
+		t.Fatalf("expected dir to be updated to 'subfolder', got %q", fn.Spec.Repository.Dir)
+	}
+}
+
+func TestSyncFunctionCR_UpdatePreservesUnmanagedSpecFields(t *testing.T) {
+	newRegistrySecret := v1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "new-reg-auth"},
+		Type:       v1.SecretTypeDockerConfigJson,
+		Data:       map[string][]byte{v1.DockerConfigJsonKey: []byte(`{"auths":{}}`)},
+	}
+
+	tests := []struct {
+		name              string
+		registrySecret    *v1.Secret
+		wantRegSecretName string
+		repoRevision      string
+		wantRepoRevision  string
+	}{
+		{
+			name:              "without registry secret keeps existing registry authSecretRef",
+			registrySecret:    nil,
+			wantRegSecretName: "existing-reg-auth",
+			repoRevision:      "",
+			wantRepoRevision:  "",
+		},
+		{
+			name:              "with registry secret updates registry authSecretRef",
+			registrySecret:    &newRegistrySecret,
+			wantRegSecretName: "new-reg-auth",
+			repoRevision:      "release-1.0",
+			wantRepoRevision:  "release-1.0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			original := ensureSecret
+			ensureSecret = func(_ context.Context, _ v1.Secret, _ string) error {
+				return nil
+			}
+			t.Cleanup(func() { ensureSecret = original })
+
+			autoUpdate := false
+			existing := &v1alpha1.Function{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "my-func",
+					Namespace: "default",
+				},
+				Spec: v1alpha1.FunctionSpec{
+					Repository: v1alpha1.FunctionSpecRepository{
+						URL:           "https://github.com/old/repo.git",
+						Revision:      "old-branch",
+						Dir:           "old-dir",
+						AuthSecretRef: &v1.LocalObjectReference{Name: "git-auth-secret"},
+					},
+					Registry: v1alpha1.FunctionSpecRegistry{
+						AuthSecretRef: &v1.LocalObjectReference{Name: "existing-reg-auth"},
+					},
+					AutoUpdateMiddleware: &autoUpdate,
+				},
+			}
+
+			cl := fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(existing).Build()
+			disc := fakeDiscoveryWithCRD()
+
+			cfg := SyncConfig{
+				FunctionName:   "my-func",
+				Namespace:      "default",
+				RepoURL:        "https://github.com/alice/my-func.git",
+				RepoRevision:   tt.repoRevision,
+				RepoDir:        "new-dir",
+				RegistrySecret: tt.registrySecret,
+			}
+
+			if err := syncFunctionCR(context.Background(), cl, disc, cfg); err != nil {
+				t.Fatal(err)
+			}
+
+			var got v1alpha1.Function
+			if err := cl.Get(context.Background(), ctrlclient.ObjectKey{
+				Name:      "my-func",
+				Namespace: "default",
+			}, &got); err != nil {
+				t.Fatal(err)
+			}
+
+			if got.Spec.Repository.URL != "https://github.com/alice/my-func.git" {
+				t.Fatalf("expected repo URL updated, got %q", got.Spec.Repository.URL)
+			}
+			if got.Spec.Repository.Revision != tt.wantRepoRevision {
+				t.Fatalf("expected repo revision %q, got %q", tt.wantRepoRevision, got.Spec.Repository.Revision)
+			}
+			if got.Spec.Repository.Dir != "new-dir" {
+				t.Fatalf("expected repo dir 'new-dir', got %q", got.Spec.Repository.Dir)
+			}
+			if got.Spec.Repository.AuthSecretRef == nil || got.Spec.Repository.AuthSecretRef.Name != "git-auth-secret" {
+				t.Fatalf("expected repository.authSecretRef 'git-auth-secret' preserved, got %+v", got.Spec.Repository.AuthSecretRef)
+			}
+			if got.Spec.AutoUpdateMiddleware == nil || *got.Spec.AutoUpdateMiddleware {
+				t.Fatalf("expected autoUpdateMiddleware=false preserved, got %v", got.Spec.AutoUpdateMiddleware)
+			}
+			if got.Spec.Registry.AuthSecretRef == nil || got.Spec.Registry.AuthSecretRef.Name != tt.wantRegSecretName {
+				t.Fatalf("expected registry.authSecretRef %q, got %+v", tt.wantRegSecretName, got.Spec.Registry.AuthSecretRef)
+			}
+		})
+	}
 }
 
 func TestSyncFunctionCR_UpdateExistingByStatusName(t *testing.T) {
