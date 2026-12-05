@@ -258,6 +258,9 @@ func runAddVolumesPrompt(ctx context.Context, f fn.Function) (err error) {
 			return fmt.Errorf("the input must be non-empty absolute path")
 		}
 		cleaned := path.Clean(str)
+		if cleaned == "/" {
+			return fmt.Errorf("mount path cannot be root '/'")
+		}
 		for _, v := range f.Run.Volumes {
 			if v.Path != nil && path.Clean(*v.Path) == cleaned {
 				return fmt.Errorf("volume with mount path %q already exists", cleaned)
@@ -369,6 +372,9 @@ func runAddVolume(cmd *cobra.Command, f fn.Function) error {
 		return fmt.Errorf("mount path must be an absolute path (start with /)")
 	}
 	mountPath = path.Clean(mountPath)
+	if mountPath == "/" {
+		return fmt.Errorf("mount path cannot be root '/'")
+	}
 
 	// Check for duplicate mount path
 	for _, v := range f.Run.Volumes {
@@ -443,6 +449,9 @@ func runRemoveVolume(cmd *cobra.Command, f fn.Function, mountPath string) error 
 		return fmt.Errorf("mount path must be an absolute path (start with /)")
 	}
 	mountPath = path.Clean(mountPath)
+	if mountPath == "/" {
+		return fmt.Errorf("mount path cannot be root '/'")
+	}
 
 	// Find and remove the volume with the specified path
 	var newVolumes []fn.Volume

@@ -187,3 +187,97 @@ func TestConfigVolumesAdd_InvalidType(t *testing.T) {
 		t.Fatalf("expected error to contain 'invalid volume type', got: %v", err)
 	}
 }
+
+// TestConfigVolumesAdd_MountPathValidation ensures invalid mount paths (relative, root '/', '///') are rejected
+func TestConfigVolumesAdd_MountPathValidation(t *testing.T) {
+	tests := []struct {
+		name        string
+		mountPath   string
+		expectedErr string
+	}{
+		{
+			name:        "relative mount path",
+			mountPath:   "etc/config",
+			expectedErr: "mount path must be an absolute path",
+		},
+		{
+			name:        "root mount path",
+			mountPath:   "/",
+			expectedErr: "mount path cannot be root '/'",
+		},
+		{
+			name:        "clean root mount path",
+			mountPath:   "///",
+			expectedErr: "mount path cannot be root '/'",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+
+			root := FromTempDirectory(t)
+			if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root}); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := NewConfigVolumesAddCmd()
+			cmd.SetArgs([]string{"--path=" + root, "--type=configmap", "--source=my-cm", "--mount-path=" + tc.mountPath})
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatalf("expected error for mount path %q, got nil", tc.mountPath)
+			}
+			if !strings.Contains(err.Error(), tc.expectedErr) {
+				t.Fatalf("expected error containing %q, got: %v", tc.expectedErr, err)
+			}
+		})
+	}
+}
+
+// TestConfigVolumesRemove_MountPathValidation ensures invalid mount paths (relative, root '/', '///') are rejected on remove
+func TestConfigVolumesRemove_MountPathValidation(t *testing.T) {
+	tests := []struct {
+		name        string
+		mountPath   string
+		expectedErr string
+	}{
+		{
+			name:        "relative mount path",
+			mountPath:   "etc/config",
+			expectedErr: "mount path must be an absolute path",
+		},
+		{
+			name:        "root mount path",
+			mountPath:   "/",
+			expectedErr: "mount path cannot be root '/'",
+		},
+		{
+			name:        "clean root mount path",
+			mountPath:   "///",
+			expectedErr: "mount path cannot be root '/'",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+
+			root := FromTempDirectory(t)
+			if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root}); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := NewConfigVolumesRemoveCmd()
+			cmd.SetArgs([]string{"--path=" + root, "--mount-path=" + tc.mountPath})
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatalf("expected error for mount path %q, got nil", tc.mountPath)
+			}
+			if !strings.Contains(err.Error(), tc.expectedErr) {
+				t.Fatalf("expected error containing %q, got: %v", tc.expectedErr, err)
+			}
+		})
+	}
+}
