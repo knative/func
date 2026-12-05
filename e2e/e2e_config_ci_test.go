@@ -37,6 +37,7 @@ func TestConfigCI_DeployFuncViaGeneratedGitHubWorkflow(t *testing.T) {
 			if err := newCmd(t, "init", "-l", runtime).Run(); err != nil {
 				t.Fatalf("Failed to create %s function: %v", runtime, err)
 			}
+			disableNpmAudit(t, root, runtime)
 
 			gitInit(t, root)
 
@@ -91,6 +92,9 @@ func runGitHubWorkflow(t *testing.T, dir string) {
 		"-W", ".github/workflows/func-deploy.yaml",
 		"-s", "KUBECONFIG=" + readFile(t, Kubeconfig),
 		"--var", "REGISTRY_URL=" + Registry,
+		// The workflow's test step runs npm ci on the runner, where the
+		// function's build envs do not reach. See disableNpmAudit.
+		"--env", "NPM_CONFIG_AUDIT=false",
 	}
 	if strings.Contains(Registry, "registry.localtest.me") {
 		args = append(args, "--env", "FUNC_REGISTRY_INSECURE=true")
