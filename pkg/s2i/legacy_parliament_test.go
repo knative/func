@@ -106,6 +106,14 @@ func TestLegacyImageOverride(t *testing.T) {
 	}
 }
 
+// TestLegacyDeprecationWarning verifies the build warning names v1.26, the
+// release that removes legacy parliament support.
+func TestLegacyDeprecationWarning(t *testing.T) {
+	if !strings.Contains(legacyDeprecationWarning, "v1.26") {
+		t.Errorf("deprecation warning does not name the removal release v1.26: %q", legacyDeprecationWarning)
+	}
+}
+
 func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0644); err != nil {

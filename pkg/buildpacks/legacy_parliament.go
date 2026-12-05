@@ -21,7 +21,7 @@ const (
 )
 
 const legacyDeprecationWarning = "Warning: this function uses the legacy parliament Python signature (def main(context)), " +
-	"which is deprecated and will be removed in a future release.\n" +
+	"which is deprecated and will be removed in func v1.26.\n" +
 	"func builds it the old way, from your Procfile and requirements.txt, pinning cloudevents below 2.0 (required by parliament).\n" +
 	"Migrate to the current Python function layout, documented at https://github.com/knative/func/blob/main/docs/function-templates/python.md"
 

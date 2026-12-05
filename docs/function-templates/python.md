@@ -389,7 +389,7 @@ and remotely. func builds them the pre-v1.18 way, from the function's own `Procf
 and `requirements.txt`, pinning `cloudevents` below 2.0 during the build (the
 parliament stack requires the 1.x line; with the `pack` builder the pin is written
 to a `constraints.txt` file at the function root). The `host` builder does not
-support them. This support is deprecated and will be removed in a future release;
+support them. This support is deprecated and will be removed in func v1.26;
 every build prints a deprecation warning.
 
 The other pre-v1.18 Procfile-based layouts (the old `flask` and `wsgi` templates)
