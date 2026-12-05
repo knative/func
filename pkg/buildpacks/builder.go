@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"path/filepath"
+	"path"
 	"regexp"
 	"runtime"
 	"strings"
@@ -183,7 +183,7 @@ func (b *Builder) Build(ctx context.Context, f fn.Function, platforms []fn.Platf
 
 	// set scaffolding path to buildpacks builder
 	if f.Runtime == "go" {
-		opts.Env["BP_GO_WORKDIR"] = filepath.Join(fn.RunDataDir, fn.BuildDir)
+		opts.Env["BP_GO_WORKDIR"] = path.Join(fn.RunDataDir, fn.BuildDir)
 	}
 
 	// Set image labels via BP_IMAGE_LABELS
