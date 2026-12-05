@@ -84,6 +84,35 @@ func TestSourcesAsTarStream(t *testing.T) {
 	}
 }
 
+// TestSourcesAsTarStream_RootedLinkTarget checks that a link to /etc/passwd is
+// rejected. On Windows it reads back as \etc\passwd, which is not IsAbs.
+func TestSourcesAsTarStream_RootedLinkTarget(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Symlink("/etc/passwd", filepath.Join(root, "passwd.lnk")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	rc := sourcesAsTarStream(fn.Function{Root: root})
+	t.Cleanup(func() { _ = rc.Close() })
+
+	tr := tar.NewReader(rc)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			t.Fatal("expected an error for a link outside the source root")
+		}
+		if err != nil {
+			if !strings.Contains(err.Error(), "points outside source root") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			return
+		}
+		if hdr.Name == "source/passwd.lnk" {
+			t.Fatalf("link written to the stream with target %q", hdr.Linkname)
+		}
+	}
+}
+
 // TestSourcesAsTarStream_ExcludesFuncDir ensures the local runtime directory
 // (.func) is never uploaded to the cluster — most importantly the credential
 // file .func/local.yaml — even when the function has NO .gitignore. The
