@@ -37,6 +37,7 @@ func TestConfigCI_DeployFuncViaGeneratedGitHubWorkflow(t *testing.T) {
 			if err := newCmd(t, "init", "-l", runtime).Run(); err != nil {
 				t.Fatalf("Failed to create %s function: %v", runtime, err)
 			}
+			disableNpmAudit(t, root, runtime)
 
 			gitInit(t, root)
 
