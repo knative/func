@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
@@ -20,12 +21,19 @@ import (
 // GetPodLogs returns logs from a specified Container in a Pod, if container is empty string,
 // then the first container in the pod is selected.
 func GetPodLogs(ctx context.Context, namespace, podName, containerName string) (string, error) {
+	client, namespace, err := NewClientAndResolvedNamespace(namespace)
+	if err != nil {
+		return "", fmt.Errorf("cannot create k8s client: %w", err)
+	}
+	return getPodLogs(ctx, client, namespace, podName, containerName)
+}
+
+func getPodLogs(ctx context.Context, client kubernetes.Interface, namespace, podName, containerName string) (string, error) {
 	podLogOpts := corev1.PodLogOptions{}
 	if containerName != "" {
 		podLogOpts.Container = containerName
 	}
 
-	client, namespace, _ := NewClientAndResolvedNamespace(namespace)
 	request := client.CoreV1().Pods(namespace).GetLogs(podName, &podLogOpts)
 
 	containerLogStream, err := request.Stream(ctx)
@@ -177,46 +185,71 @@ func followPodLogs(ctx context.Context, client kubernetes.Interface, namespace s
 		LabelSelector: opts.LabelSelector,
 	}
 
-	w, err := client.CoreV1().Pods(namespace).Watch(ctx, podListOpts)
+	watchCtx, cancelWatch := context.WithCancel(ctx)
+	defer cancelWatch()
+
+	w, err := client.CoreV1().Pods(namespace).Watch(watchCtx, podListOpts)
 	if err != nil {
 		return fmt.Errorf("cannot create watch: %w", err)
 	}
 	defer w.Stop()
 
-	beingProcessed := make(map[string]bool)
-	var beingProcessedMu sync.Mutex
+	safeOut := &syncWriter{out: out}
+	processed := make(map[string]bool)
+	var processedMu sync.Mutex
 
 	var eg errgroup.Group
+	var watchErr error
 
 	for event := range w.ResultChan() {
-		if event.Type == watch.Modified || event.Type == watch.Added {
-			pod := *event.Object.(*corev1.Pod)
-
-			beingProcessedMu.Lock()
-			_, loggingAlready := beingProcessed[pod.Name]
-			beingProcessedMu.Unlock()
-
-			if !loggingAlready && (opts.Image == "" || opts.Image == containerImage(pod, opts.Container)) && mayReadLogs(pod, opts.Container) {
-
-				beingProcessedMu.Lock()
-				beingProcessed[pod.Name] = true
-				beingProcessedMu.Unlock()
-
-				// Capture pod value for the goroutine to avoid closure over loop variable
-				pod := pod
-				eg.Go(func() error {
-					defer func() {
-						beingProcessedMu.Lock()
-						delete(beingProcessed, pod.Name)
-						beingProcessedMu.Unlock()
-					}()
-					return copyPodLogs(ctx, client, namespace, pod.Name, opts, out)
-				})
+		if event.Type == watch.Error {
+			if event.Object != nil {
+				watchErr = fmt.Errorf("watch error: %w", apierrors.FromObject(event.Object))
+			} else {
+				watchErr = errors.New("watch error")
 			}
+			cancelWatch()
+			break
+		}
+		if event.Type == watch.Modified || event.Type == watch.Added {
+			pod, ok := event.Object.(*corev1.Pod)
+			if !ok || pod == nil {
+				continue
+			}
+
+			podKey := string(pod.UID)
+			if podKey == "" {
+				podKey = pod.Name
+			}
+
+			processedMu.Lock()
+			loggingAlready := processed[podKey]
+			if !loggingAlready && (opts.Image == "" || opts.Image == containerImage(*pod, opts.Container)) && mayReadLogs(*pod, opts.Container) {
+				processed[podKey] = true
+				processedMu.Unlock()
+
+				// Capture pod name and key for the goroutine.
+				podName := pod.Name
+				key := podKey
+				eg.Go(func() error {
+					copyErr := copyPodLogs(watchCtx, client, namespace, podName, opts, safeOut)
+					if copyErr != nil {
+						processedMu.Lock()
+						delete(processed, key)
+						processedMu.Unlock()
+					}
+					return copyErr
+				})
+				continue
+			}
+			processedMu.Unlock()
 		}
 	}
 
 	err = eg.Wait()
+	if watchErr != nil {
+		return watchErr
+	}
 	if err != nil {
 		return fmt.Errorf("error while gathering logs: %w", err)
 	}
@@ -294,11 +327,30 @@ func (l *linePrefixer) terminate() error {
 	return nil
 }
 
+// targetContainerName returns containerName if non-empty, otherwise the name of
+// the pod's first container (matching Kubernetes single/default container selection).
+func targetContainerName(pod corev1.Pod, containerName string) string {
+	if containerName != "" {
+		return containerName
+	}
+	if len(pod.Spec.Containers) > 0 {
+		return pod.Spec.Containers[0].Name
+	}
+	if len(pod.Status.ContainerStatuses) > 0 {
+		return pod.Status.ContainerStatuses[0].Name
+	}
+	return ""
+}
+
 // mayReadLogs returns whether the given container of the pod has produced logs
 // which can be read.
 func mayReadLogs(pod corev1.Pod, containerName string) bool {
+	target := targetContainerName(pod, containerName)
+	if target == "" {
+		return false
+	}
 	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name == containerName {
+		if status.Name == target {
 			return status.State.Running != nil || status.State.Terminated != nil
 		}
 	}
@@ -307,12 +359,28 @@ func mayReadLogs(pod corev1.Pod, containerName string) bool {
 
 // containerImage returns the image of the given container of the pod.
 func containerImage(pod corev1.Pod, containerName string) string {
+	target := targetContainerName(pod, containerName)
+	if target == "" {
+		return ""
+	}
 	for _, ctr := range pod.Spec.Containers {
-		if ctr.Name == containerName {
+		if ctr.Name == target {
 			return ctr.Image
 		}
 	}
 	return ""
+}
+
+// syncWriter serializes Write calls across concurrent pod log streams.
+type syncWriter struct {
+	mu  sync.Mutex
+	out io.Writer
+}
+
+func (w *syncWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.out.Write(p)
 }
 
 type SynchronizedBuffer struct {
