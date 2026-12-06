@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,12 +204,11 @@ func TestCIGenerator_VerbosePrintsWorkflowDetails(t *testing.T) {
 			"enabled",
 			"disabled",
 			"disabled",
-		) + fmt.Sprintf(github.RequireManyPlainText,
+		) + fmt.Sprintf(github.RequireWithLoginPlainText,
 			"secrets."+github.DefaultKubeconfigSecretName,
 			"secrets."+github.DefaultRegistryPassSecretName,
 			"vars."+github.DefaultRegistryLoginUrlVariableName,
 			"vars."+github.DefaultRegistryUserVariableName,
-			"vars."+github.DefaultRegistryUrlVariableName,
 		)
 
 		result := runGenerateWorkflow(t, opts)
@@ -241,12 +242,11 @@ func TestCIGenerator_VerbosePrintsWorkflowDetails(t *testing.T) {
 			"enabled",
 			"enabled",
 			"enabled",
-		) + fmt.Sprintf(github.RequireManyPlainText,
+		) + fmt.Sprintf(github.RequireWithLoginPlainText,
 			"secrets.DEV_CLUSTER_KUBECONFIG",
 			"secrets.DEV_REGISTRY_PASS",
 			"vars.DEV_REGISTRY_LOGIN_URL",
 			"vars.DEV_REGISTRY_USER",
-			"vars.DEV_REGISTRY_URL",
 		)
 
 		result := runGenerateWorkflow(t, opts)
@@ -270,8 +270,9 @@ func TestCIGenerator_VerbosePrintsWorkflowDetails(t *testing.T) {
 			"disabled",
 			"disabled",
 			"disabled",
-		) + fmt.Sprintf(github.RequireOnePlainText,
+		) + fmt.Sprintf(github.RequireWithoutLoginPlainText,
 			"secrets."+github.DefaultKubeconfigSecretName,
+			"vars."+github.DefaultRegistryUrlVariableName,
 		)
 
 		result := runGenerateWorkflow(t, opts)
@@ -284,13 +285,12 @@ func TestCIGenerator_PostExportMessageShown(t *testing.T) {
 	t.Run("shows all secrets and variables for k8s and registry", func(t *testing.T) {
 		opts := defaultOpts()
 
-		expectedMessage := fmt.Sprintf(github.PostExportManyPlainText,
+		expectedMessage := fmt.Sprintf(github.PostExportWithLoginPlainText,
 			defaultOutputPath,
 			"secrets."+github.DefaultKubeconfigSecretName,
 			"secrets."+github.DefaultRegistryPassSecretName,
 			"vars."+github.DefaultRegistryLoginUrlVariableName,
 			"vars."+github.DefaultRegistryUserVariableName,
-			"vars."+github.DefaultRegistryUrlVariableName,
 		)
 
 		result := runGenerateWorkflow(t, opts)
@@ -298,13 +298,14 @@ func TestCIGenerator_PostExportMessageShown(t *testing.T) {
 		assertMessage(t, result, expectedMessage)
 	})
 
-	t.Run("shows only k8s secret when registry login is disabled", func(t *testing.T) {
+	t.Run("shows k8s secret and registry url when registry login is disabled", func(t *testing.T) {
 		opts := defaultOpts()
 		opts.cfg.RegistryLogin = false
 
-		expectedMessage := fmt.Sprintf(github.PostExportOnePlainText,
+		expectedMessage := fmt.Sprintf(github.PostExportWithoutLoginPlainText,
 			defaultOutputPath,
 			"secrets."+github.DefaultKubeconfigSecretName,
+			"vars."+github.DefaultRegistryUrlVariableName,
 		)
 
 		result := runGenerateWorkflow(t, opts)
@@ -622,6 +623,35 @@ func TestCIGenerator_InvalidBuilderErrors(t *testing.T) {
 
 	// THEN
 	assert.Error(t, result.executeErr, `"pakc" is not a known builder. Available builders are "host", "pack" and "s2i"`)
+}
+
+// TestCIGenerator_MessageListsWorkflowSecretsAndVars ensures the secrets and
+// variables the user is told to create are exactly the ones the generated
+// workflow uses, with and without registry login, in both the post-export
+// message and the verbose configuration output.
+func TestCIGenerator_MessageListsWorkflowSecretsAndVars(t *testing.T) {
+	ref := regexp.MustCompile(`(?:secrets|vars)\.[A-Za-z0-9_]+`)
+	for _, login := range []bool{true, false} {
+		for _, verbose := range []bool{false, true} {
+			t.Run(fmt.Sprintf("login=%v,verbose=%v", login, verbose), func(t *testing.T) {
+				opts := defaultOpts()
+				opts.cfg.RegistryLogin = login
+				opts.verbose = verbose
+
+				result := runGenerateWorkflow(t, opts)
+				assert.NilError(t, result.executeErr)
+
+				used := uniqueSorted(ref.FindAllString(result.gwYamlString, -1))
+				listed := uniqueSorted(ref.FindAllString(result.stdOut, -1))
+				assert.DeepEqual(t, listed, used)
+			})
+		}
+	}
+}
+
+func uniqueSorted(s []string) []string {
+	slices.Sort(s)
+	return slices.Compact(s)
 }
 
 // ---------------------
