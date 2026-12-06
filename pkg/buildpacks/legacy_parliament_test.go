@@ -76,6 +76,14 @@ func TestLegacyPackEnv(t *testing.T) {
 	}
 }
 
+// TestLegacyDeprecationWarning verifies the build warning names v1.26, the
+// release that removes legacy parliament support.
+func TestLegacyDeprecationWarning(t *testing.T) {
+	if !strings.Contains(legacyDeprecationWarning, "v1.26") {
+		t.Errorf("deprecation warning does not name the removal release v1.26: %q", legacyDeprecationWarning)
+	}
+}
+
 // TestWriteCloudeventsConstraint covers the clobber guard: a pre-existing user
 // constraints.txt must be preserved, an existing cloudevents constraint left
 // untouched (idempotent on rebuild), and the pin appended otherwise.
