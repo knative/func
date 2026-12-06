@@ -381,7 +381,8 @@ func newDataTarball(root, target string, ignored []string, verbose bool) error {
 			}
 		}
 
-		header, err := tar.FileInfoHeader(info, lnk)
+		// The image is Linux, so the link target needs forward slashes.
+		header, err := tar.FileInfoHeader(info, filepath.ToSlash(lnk))
 		if err != nil {
 			return err
 		}
@@ -438,7 +439,9 @@ func validatedLinkTarget(root, path string) (tgt string, err error) {
 
 	// Absolute links will not be correct when copied into the runtime
 	// container, because they are placed into path into '/func',
-	if filepath.IsAbs(tgt) {
+	// On Windows a target rooted without a drive (\etc) or with a drive but
+	// no root (C:a) is not IsAbs, but is not relative to the link either.
+	if filepath.IsAbs(tgt) || filepath.VolumeName(tgt) != "" || strings.HasPrefix(filepath.ToSlash(tgt), "/") {
 		return tgt, errors.New("project may not contain absolute links")
 	}
 
