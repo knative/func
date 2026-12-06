@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"text/template"
@@ -396,7 +395,7 @@ func createAndApplyPipelineRunTemplate(f fn.Function, namespace string, labels m
 
 	// add BP_GO_WORKDIR for go-build buildpack
 	if f.Runtime == "go" {
-		buildEnvs = append(buildEnvs, "BP_GO_WORKDIR="+filepath.Join(fn.RunDataDir, fn.BuildDir))
+		buildEnvs = append(buildEnvs, "BP_GO_WORKDIR="+path.Join(fn.RunDataDir, fn.BuildDir))
 	}
 
 	s2iImageScriptsUrl := defaultS2iImageScriptsUrl

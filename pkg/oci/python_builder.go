@@ -14,6 +14,8 @@ import (
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+
+	fn "knative.dev/func/pkg/functions"
 )
 
 var defaultPythonBase = "python:3.13-slim" // Moving from docker.io.  See issue #2720
@@ -39,10 +41,10 @@ func (b pythonBuilder) Base(customBase string) string {
 
 // Configure gives the python builder a chance to mutate the final
 // ConfigFile that will be used when building the template.
-func (b pythonBuilder) Configure(job buildJob, _ v1.Platform, cf v1.ConfigFile) (v1.ConfigFile, error) {
+func (b pythonBuilder) Configure(_ buildJob, _ v1.Platform, cf v1.ConfigFile) (v1.ConfigFile, error) {
+	// The image path mirrors buildJob.buildDir with Linux separators.
 	var (
-		svcRelPath, _ = filepath.Rel(job.function.Root, job.buildDir()) // .func/build
-		svcPath       = filepath.Join("/func", svcRelPath)              // /func/.func/build
+		svcPath       = slashpath.Join("/func", fn.RunDataDir, fn.BuildDir)
 		pythonPathEnv = fmt.Sprintf("PYTHONPATH=%v/lib", svcPath)
 		mainPath      = fmt.Sprintf("%v/service/main.py", svcPath)
 		listenAddrEnv = "LISTEN_ADDRESS=[::]:8080"

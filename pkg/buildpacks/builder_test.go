@@ -106,6 +106,11 @@ func TestBuild_BuildpacksDefault(t *testing.T) {
 		if !reflect.DeepEqual(expected, opts.Buildpacks) {
 			t.Fatalf("expected buildpacks '%v', got '%v'", expected, opts.Buildpacks)
 		}
+		// BP_GO_WORKDIR is read by the Linux go buildpack, so it must use
+		// POSIX separators even when built from a Windows host.
+		if got, want := opts.Env["BP_GO_WORKDIR"], ".func/build"; got != want {
+			t.Fatalf("expected BP_GO_WORKDIR '%v', got '%v'", want, got)
+		}
 		return nil
 	}
 
