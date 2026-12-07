@@ -6,6 +6,7 @@ permissions:
 on:
   schedule:
     - cron: '0 2 * * *'
+  pull_request:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
