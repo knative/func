@@ -516,8 +516,7 @@ func setupEnv(t *testing.T) {
 	// The following host-builder related settings will become the defaults
 	// once the host builder supports the core runtimes.  Setting them here in
 	// order to futureproof individual tests.
-	os.Setenv("FUNC_BUILDER", "host")    // default to host builder
-	os.Setenv("FUNC_CONTAINER", "false") // "run" uses host builder
+	os.Setenv("FUNC_BUILDER", "host") // default to host builder
 }
 
 // setupPodmanEnvs
@@ -930,6 +929,27 @@ func containsInstance(t *testing.T, list []fn.ListItem, name, namespace string) 
 		}
 	}
 	return false
+}
+
+// requiresKnative skips a test which deploys with the Knative deployer on a
+// cluster which does not serve Knative Services, such as one where functions
+// are deployed with the raw or keda deployer only.  It reads the suite's
+// cluster, so call it after fromCleanEnv.
+func requiresKnative(t *testing.T) {
+	t.Helper()
+	config, err := k8s.GetClientConfig().ClientConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc, err := discovery.NewDiscoveryClientForConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = disc.ServerResourcesForGroupVersion("serving.knative.dev/v1"); apierrors.IsNotFound(err) {
+		t.Skip("Knative Serving is not installed")
+	} else if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // functionCR returns the Function CR of the named function, or nil if it has

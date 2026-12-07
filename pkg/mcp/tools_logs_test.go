@@ -38,12 +38,16 @@ func TestTool_Logs_Args_ByPath(t *testing.T) {
 		}
 		// '--tail 20' is a flag/value pair like the string flags, but is
 		// passed as an integer in the tool's input schema, so it is checked
-		// separately from the table-driven string flags.
-		validateArgLength(t, args, len(stringFlags)+1, len(boolFlags))
+		// separately from the table-driven string flags.  So is the
+		// container, which the tool always passes.
+		validateArgLength(t, args, len(stringFlags)+2, len(boolFlags))
 		validateStringFlags(t, args, stringFlags)
 		validateBoolFlags(t, args, boolFlags)
 		if got := argsToMap(args)["--tail"]; got != "20" {
 			t.Fatalf("expected --tail 20, got %q", got)
+		}
+		if got := argsToMap(args)["--container"]; got != "user-container" {
+			t.Fatalf("expected --container user-container, got %q", got)
 		}
 		return []byte(wantLogs), nil, nil
 	}
@@ -105,11 +109,14 @@ func TestTool_Logs_Args_ByName(t *testing.T) {
 			t.Fatalf("expected subcommand 'logs', got %q", subcommand)
 		}
 		// No 'tail' was provided, so the default bound is forwarded in
-		// addition to the flags under test.
-		validateArgLength(t, args, len(stringFlags)+1, len(boolFlags))
+		// addition to the flags under test, and so is the container.
+		validateArgLength(t, args, len(stringFlags)+2, len(boolFlags))
 		validateStringFlags(t, args, stringFlags)
 		if got := argsToMap(args)["--tail"]; got != strconv.Itoa(defaultTailLines) {
 			t.Fatalf("expected --tail %d, got %q", defaultTailLines, got)
+		}
+		if got := argsToMap(args)["--container"]; got != "user-container" {
+			t.Fatalf("expected --container user-container, got %q", got)
 		}
 		return []byte(wantLogs), nil, nil
 	}
@@ -198,23 +205,13 @@ func TestTool_Logs_RequiresPathOrName(t *testing.T) {
 	}
 }
 
-// TestTool_Logs_NamespaceWithPath ensures 'namespace' is forwarded even when
-// combined with 'path', rather than being rejected. The CLI accepts the
-// combination (it reads the namespace from the Function's own deploy identity
-// and ignores the flag), so rejecting it here would make the tool enforce a
-// rule 'func logs' does not.
-func TestTool_Logs_NamespaceWithPath(t *testing.T) {
-	path := testAbsPath("myfunc")
+// TestTool_Logs_PathAndNamespaceRejected ensures providing both path and
+// namespace is rejected, as 'func logs' rejects it, without running the CLI.
+func TestTool_Logs_PathAndNamespaceRejected(t *testing.T) {
 	executor := mock.NewExecutor()
 	executor.ExecuteSplitFn = func(ctx context.Context, subcommand string, args ...string) ([]byte, []byte, error) {
-		argsMap := argsToMap(args)
-		if got := argsMap["--path"]; got != path {
-			t.Fatalf("expected --path %q, got %q", path, got)
-		}
-		if got := argsMap["--namespace"]; got != "prod" {
-			t.Fatalf("expected --namespace prod, got %q", got)
-		}
-		return []byte("log line\n"), nil, nil
+		t.Fatal("executor should not be invoked when path+namespace validation fails")
+		return nil, nil, nil
 	}
 
 	client, _, err := newTestPair(t, WithExecutor(executor))
@@ -225,18 +222,15 @@ func TestTool_Logs_NamespaceWithPath(t *testing.T) {
 	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{
 		Name: "logs",
 		Arguments: map[string]any{
-			"path":      path,
+			"path":      testAbsPath("myfunc"),
 			"namespace": "prod",
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.IsError {
-		t.Fatalf("unexpected error result: %v", result)
-	}
-	if !executor.ExecuteSplitInvoked {
-		t.Fatal("executor was not invoked")
+	if !result.IsError {
+		t.Fatal("expected logs to be rejected when both path and namespace are provided")
 	}
 }
 

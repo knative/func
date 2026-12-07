@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
@@ -257,6 +258,73 @@ func TestCore_Describe(t *testing.T) {
 	}
 	if !waitFor(t, instance.Route) {
 		t.Fatalf("function did not respond at described route %q", instance.Route)
+	}
+}
+
+// TestCore_Logs ensures the logs of a deployed function are printed, whichever
+// deployer deployed it, both for the function in the current directory and
+// for one given by name and namespace.  Each deployer is named, rather than
+// left to the default, and Knative is skipped on a cluster without it.
+//
+//	func logs
+func TestCore_Logs(t *testing.T) {
+	tests := []struct {
+		deployer string
+		deploy   []string
+	}{
+		{deployer: "knative", deploy: []string{"deploy", "--deployer", "knative"}},
+		{deployer: "raw", deploy: []string{"deploy", "--deployer", "raw", "--expose", "none"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.deployer, func(t *testing.T) {
+			name := "func-e2e-test-core-logs-" + tt.deployer
+			_ = fromCleanEnv(t, name)
+			if tt.deployer == "knative" {
+				requiresKnative(t)
+			}
+
+			if err := newCmd(t, "init", "-l=go").Run(); err != nil {
+				t.Fatal(err)
+			}
+			// Cleaned up even if the deploy fails part way.
+			defer func() {
+				clean(t, name, Namespace)
+			}()
+			if err := newCmd(t, tt.deploy...).Run(); err != nil {
+				t.Fatal(err)
+			}
+
+			// The Go runtime logs this as the function starts, which its pod
+			// may not yet have done when the deploy returns.
+			const starting = "function starting"
+			var out []byte
+			for range 30 {
+				var err error
+				if out, err = newCmdOutput(t, "logs").CombinedOutput(); err != nil {
+					t.Fatalf("logs error. %v\n%s", err, out)
+				}
+				if bytes.Contains(out, []byte(starting)) {
+					break
+				}
+				time.Sleep(2 * time.Second)
+			}
+			if !bytes.Contains(out, []byte(starting)) {
+				t.Fatalf("expected the logs to contain %q, got:\n%s", starting, out)
+			}
+
+			// By name, from a directory without the function's source: nothing
+			// on disk is needed.
+			byName := newCmdOutput(t, "logs", "--name", name, "--namespace", Namespace)
+			byName.Dir = t.TempDir()
+			out, err := byName.CombinedOutput()
+			if err != nil {
+				t.Fatalf("logs --name error. %v\n%s", err, out)
+			}
+			if !bytes.Contains(out, []byte(starting)) {
+				t.Fatalf("expected the logs by name to contain %q, got:\n%s", starting, out)
+			}
+		})
 	}
 }
 
