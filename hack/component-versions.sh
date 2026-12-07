@@ -11,8 +11,8 @@ set_versions() {
 	kind_node_version=v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5
 
 	# find source-of-truth in component-versions.json to add/modify components
-	knative_serving_version="v1.24.0"
-	knative_eventing_version="v1.24.0"
+	knative_serving_version="v1.24.1"
+	knative_eventing_version="v1.24.1"
 	contour_version="v1.24.0"
 	tekton_version="v1.1.0"
 	pac_version="v0.35.2"
