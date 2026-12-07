@@ -5,7 +5,7 @@
 		"repo": "net-contour"
 	},
 	"Eventing": {
-		"version": "v1.24.0",
+		"version": "v1.24.1",
 		"owner": "knative",
 		"repo": "eventing"
 	},
@@ -25,7 +25,7 @@
 		"version": "v0.35.2"
 	},
 	"Serving": {
-		"version": "v1.24.0",
+		"version": "v1.24.1",
 		"owner": "knative",
 		"repo": "serving"
 	},
