@@ -10,7 +10,7 @@ import (
 )
 
 // TestEnvironment_TaskImages ensures that func environment prints the images
-// and the bundle the Tekton tasks run, as a build with -ldflags -X sets them.
+// the Tekton tasks run, as a build with -ldflags -X sets them.
 func TestEnvironment_TaskImages(t *testing.T) {
 	_ = FromTempDirectory(t)
 
@@ -23,7 +23,6 @@ func TestEnvironment_TaskImages(t *testing.T) {
 		{"DeployerImage", &tekton.DeployerImage, "example.com/mirror/deployer:1"},
 		{"ScaffoldImage", &tekton.ScaffoldImage, "example.com/mirror/scaffold:1"},
 		{"S2IImage", &tekton.S2IImage, "example.com/mirror/s2i:1"},
-		{"GitCloneBundle", &tekton.GitCloneBundle, "example.com/mirror/git-clone-bundle:1"},
 		{"GitInitImage", &tekton.GitInitImage, "example.com/mirror/git-init:1"},
 		{"BashImage", &tekton.BashImage, "example.com/mirror/bash:1"},
 		{"BuildahImage", &tekton.BuildahImage, "example.com/mirror/buildah:1"},
@@ -52,7 +51,6 @@ func TestEnvironment_TaskImages(t *testing.T) {
 		"DeployerImage":  env.DeployerImage,
 		"ScaffoldImage":  env.ScaffoldImage,
 		"S2IImage":       env.S2IImage,
-		"GitCloneBundle": env.GitCloneBundle,
 		"GitInitImage":   env.GitInitImage,
 		"BashImage":      env.BashImage,
 		"BuildahImage":   env.BuildahImage,

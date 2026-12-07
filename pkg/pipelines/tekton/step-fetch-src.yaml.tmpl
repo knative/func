@@ -1,0 +1,49 @@
+{{/*
+The fetch-src step of both tasks: it clones the function's git repository
+into the source workspace, so that the tasks resolve nothing from a bundle
+or a cluster. It runs git-init as the git-clone StepAction of
+github.com/tektoncd-catalog/git-clone does: with the repository, the
+revision and the output path (git-init's defaults for the rest), as the
+same user, after the same workspace cleanup. It differs from that
+StepAction in three ways:
+  - HOME is /tekton/home, which Tekton mounts in every step, so any git-init
+    image can write its git config there; /home/git exists only in some.
+  - It runs no set -x, which would print the URL, with any credentials in
+    it, into the build log. git-init logs what it clones and why it fails.
+  - It writes no step results: no step of func's reads them.
+*/}}
+{{- define "fetch-src"}}
+    - name: fetch-src
+      image: '{{.GitInitImage}}'
+      when:
+        - input: "$(params.GIT_REPOSITORY)"
+          operator: notin
+          values: [""]
+      env:
+        - name: HOME
+          value: /tekton/home
+        - name: PARAM_URL
+          value: $(params.GIT_REPOSITORY)
+        - name: PARAM_REVISION
+          value: $(params.GIT_REVISION)
+        - name: PARAM_OUTPUT_PATH
+          value: $(workspaces.source.path)
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+      script: |
+        #!/usr/bin/env sh
+        set -eu
+
+        # The source workspace keeps the last build's files: empty it, but
+        # not with rm -rf of the path itself, which is a mounted volume.
+        if [ -d "${PARAM_OUTPUT_PATH}" ] ; then
+          rm -rf "${PARAM_OUTPUT_PATH:?}"/* "${PARAM_OUTPUT_PATH}"/.[!.]* "${PARAM_OUTPUT_PATH}"/..?* || true
+        fi
+
+        git config --global --add safe.directory "${PARAM_OUTPUT_PATH}"
+        /ko-app/git-init \
+          -url="${PARAM_URL}" \
+          -revision="${PARAM_REVISION}" \
+          -path="${PARAM_OUTPUT_PATH}"
+{{- end -}}

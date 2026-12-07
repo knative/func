@@ -57,29 +57,7 @@ spec:
         An optional workspace that allows providing a .docker/config.json file for Buildah to access the container registry. The file should be placed at the root of the Workspace with name config.json.
       optional: true
   steps:
-    - name: fetch-src
-      ref:
-        resolver: bundles
-        params:
-          - name: bundle
-            value: '{{.GitCloneBundle}}'
-          - name: kind
-            value: StepAction
-          - name: name
-            value: git-clone
-      when:
-        - input: "$(params.GIT_REPOSITORY)"
-          operator: notin
-          values: [""]
-      params:
-        - name: "output-path"
-          value: "$(workspaces.source.path)"
-        - name: "url"
-          value: "$(params.GIT_REPOSITORY)"
-        - name: "revision"
-          value: "$(params.GIT_REVISION)"
-        - name: "gitInitImage"
-          value: '{{.GitInitImage}}'
+{{- template "fetch-src" .}}
     - name: func-scaffold
       image: '{{.ScaffoldImage}}'
       workingDir: $(workspaces.source.path)

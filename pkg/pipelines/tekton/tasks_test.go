@@ -2,6 +2,7 @@ package tekton
 
 import (
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,9 +69,8 @@ func TestGetTasks(t *testing.T) {
 }
 
 // TestGetTasksImages checks that each step of both tasks runs the image its
-// var names, and the git-clone bundle and its gitInitImage param, first with
-// the defaults and then with every var set to a value of its own, as a build
-// with -ldflags -X would set them.
+// var names, first with the defaults and then with every var set to a value
+// of its own, as a build with -ldflags -X would set them.
 func TestGetTasksImages(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		assertTaskImages(t)
@@ -84,7 +84,6 @@ func TestGetTasksImages(t *testing.T) {
 			{&DeployerImage, "example.com/mirror/deployer:1"},
 			{&ScaffoldImage, "example.com/mirror/scaffold:1"},
 			{&S2IImage, "example.com/mirror/s2i:1"},
-			{&GitCloneBundle, "example.com/mirror/git-clone-bundle:1"},
 			{&GitInitImage, "example.com/mirror/git-init:1"},
 			{&BashImage, "example.com/mirror/bash:1"},
 			{&BuildahImage, "example.com/mirror/buildah:1@sha256:0000000000000000000000000000000000000000000000000000000000000000"},
@@ -108,19 +107,20 @@ func TestGetTasksImages(t *testing.T) {
 	})
 }
 
-// assertTaskImages renders both tasks and compares each step's image, the
-// fetch-src step's bundle and its gitInitImage param with the vars.
+// assertTaskImages renders both tasks and compares each step's image with
+// the vars.
 func assertTaskImages(t *testing.T) {
 	t.Helper()
 	tests := []struct {
 		name    string
 		getTask func() string
-		images  map[string]string // step name -> image, every step but fetch-src
+		images  map[string]string // step name -> image
 	}{
 		{
 			name:    "pack",
 			getTask: getBuildpackTask,
 			images: map[string]string{
+				"fetch-src":     GitInitImage,
 				"func-scaffold": ScaffoldImage,
 				"prepare":       BashImage,
 				"create":        "$(params.BUILDER_IMAGE)",
@@ -132,6 +132,7 @@ func assertTaskImages(t *testing.T) {
 			name:    "s2i",
 			getTask: getS2ITask,
 			images: map[string]string{
+				"fetch-src":     GitInitImage,
 				"func-scaffold": ScaffoldImage,
 				"generate":      S2IImage,
 				"build":         BuildahImage,
@@ -145,29 +146,82 @@ func assertTaskImages(t *testing.T) {
 			task := decodeTask(t, tt.getTask())
 
 			images := map[string]string{}
-			var fetch *tektonv1.Step
-			for i, s := range task.Spec.Steps {
-				if s.Name == "fetch-src" {
-					fetch = &task.Spec.Steps[i]
-					continue
-				}
+			for _, s := range task.Spec.Steps {
 				images[s.Name] = s.Image
 			}
 			if !maps.Equal(images, tt.images) {
 				t.Errorf("step images = %v, want %v", images, tt.images)
 			}
+		})
+	}
+}
 
-			if fetch == nil || fetch.Ref == nil {
-				t.Fatal("no fetch-src step with a ref")
+// TestGetTasksFetchSrc checks that both tasks clone the source in their first
+// step, fetch-src, which empties the source workspace and runs git-init, as
+// user 65532, with the task's repository, revision and source workspace, only
+// when a repository is given, and that no step of either task is resolved: a
+// cluster needs no resolver to run them.
+func TestGetTasksFetchSrc(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		getTask func() string
+	}{
+		{"pack", getBuildpackTask},
+		{"s2i", getS2ITask},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			task := decodeTask(t, tt.getTask())
+
+			for _, s := range task.Spec.Steps {
+				if s.Ref != nil {
+					t.Errorf("step %q is resolved by %q, want an inline step", s.Name, s.Ref.Resolver)
+				}
 			}
-			if fetch.Ref.Resolver != "bundles" {
-				t.Errorf("fetch-src resolver = %q, want bundles", fetch.Ref.Resolver)
+
+			fetch := task.Spec.Steps[0]
+			if fetch.Name != "fetch-src" {
+				t.Fatalf("first step = %q, want fetch-src", fetch.Name)
 			}
-			if got := paramValue(fetch.Ref.Params, "bundle"); got != GitCloneBundle {
-				t.Errorf("fetch-src bundle = %q, want %q", got, GitCloneBundle)
+
+			env := map[string]string{}
+			for _, e := range fetch.Env {
+				env[e.Name] = e.Value
 			}
-			if got := paramValue(fetch.Params, "gitInitImage"); got != GitInitImage {
-				t.Errorf("fetch-src gitInitImage = %q, want %q", got, GitInitImage)
+			want := map[string]string{
+				"HOME":              "/tekton/home",
+				"PARAM_URL":         "$(params.GIT_REPOSITORY)",
+				"PARAM_REVISION":    "$(params.GIT_REVISION)",
+				"PARAM_OUTPUT_PATH": "$(workspaces.source.path)",
+			}
+			if !maps.Equal(env, want) {
+				t.Errorf("fetch-src env = %v, want %v", env, want)
+			}
+
+			// The source workspace is a PVC each build of the function
+			// reuses: the step must empty it before it clones.
+			for _, s := range []string{
+				`rm -rf "${PARAM_OUTPUT_PATH:?}"/* "${PARAM_OUTPUT_PATH}"/.[!.]* "${PARAM_OUTPUT_PATH}"/..?*`,
+				`/ko-app/git-init`,
+				`-url="${PARAM_URL}"`,
+				`-revision="${PARAM_REVISION}"`,
+				`-path="${PARAM_OUTPUT_PATH}"`,
+			} {
+				if !strings.Contains(fetch.Script, s) {
+					t.Errorf("fetch-src script does not hold %q:\n%s", s, fetch.Script)
+				}
+			}
+
+			sc := fetch.SecurityContext
+			if sc == nil || sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot ||
+				sc.RunAsUser == nil || *sc.RunAsUser != 65532 {
+				t.Errorf("fetch-src securityContext = %+v, want runAsNonRoot and runAsUser 65532", sc)
+			}
+
+			if len(fetch.When) != 1 ||
+				fetch.When[0].Input != "$(params.GIT_REPOSITORY)" ||
+				fetch.When[0].Operator != "notin" ||
+				!slices.Equal(fetch.When[0].Values, []string{""}) {
+				t.Errorf("fetch-src when = %+v, want it to run only with a GIT_REPOSITORY", fetch.When)
 			}
 		})
 	}
@@ -188,15 +242,4 @@ func decodeTask(t *testing.T, s string) *tektonv1.Task {
 		t.Fatalf("unexpected type: %T", obj)
 	}
 	return task
-}
-
-// paramValue returns the string value of the param named name, or "" if
-// there is none.
-func paramValue(params tektonv1.Params, name string) string {
-	for _, p := range params {
-		if p.Name == name {
-			return p.Value.StringVal
-		}
-	}
-	return ""
 }
