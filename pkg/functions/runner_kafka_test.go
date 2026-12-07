@@ -166,7 +166,10 @@ func TestStartKafkaRuntime_Ready(t *testing.T) {
 	t.Setenv("KAFKA_SASL_PASSWORD", "from-the-shell")
 	t.Setenv("FUNCTION_DELIVERY_RETRY", "7")
 
-	job, functionStopped := newKafkaJob(t, kafkaConfig())
+	kafka := kafkaConfig()
+	kafka.SecurityProtocol = "SSL"
+	kafka.TLS = &KafkaTLS{CACert: filepath.Join("certs", "ca.pem")} // relative to the function
+	job, functionStopped := newKafkaJob(t, kafka)
 	// Stopping the function notes whether the runtime still serves by then.
 	var listen string // the runtime's health address, once it has started
 	var runtimeUpAtFunctionStop atomic.Bool
@@ -189,6 +192,7 @@ func TestStartKafkaRuntime_Ready(t *testing.T) {
 		"KAFKA_BROKERS":        "broker:9092",
 		"KAFKA_TOPIC":          "my-topic",
 		"KAFKA_CONSUMER_GROUP": "my-group",
+		"KAFKA_TLS_CA_CERT":    filepath.Join(job.Function.Root, "certs", "ca.pem"),
 	} {
 		if env[k] != v {
 			t.Errorf("runtime env %v=%q, want %q", k, env[k], v)
@@ -354,7 +358,7 @@ func TestKafkaRuntimeWaitReady_Canceled(t *testing.T) {
 	// Both the exit and the cancellation are observable: whichever is seen,
 	// the result must be the cancellation.
 	for range 20 {
-		if err := rt.waitReady(ctx, "http://127.0.0.1:1"+readinessEndpoint, 5*time.Second, false); !errors.Is(err, ErrContextCanceled) {
+		if err := rt.waitReady(ctx, "http://127.0.0.1:1"+readinessEndpoint, 5*time.Second, nil, false); !errors.Is(err, ErrContextCanceled) {
 			t.Fatalf("expected the cancellation, got %v", err)
 		}
 	}
@@ -377,8 +381,96 @@ func TestStartKafkaRuntime_FunctionNotAnswering(t *testing.T) {
 	}
 }
 
+// TestStartKafkaRuntime_FunctionExits ensures a function exiting while the
+// Kafka runtime is started, before it answers or before the runtime is ready,
+// fails the run at once with the function's error, rather than at the start
+// timeout with an error about the function or the runtime not being ready.
+func TestStartKafkaRuntime_FunctionExits(t *testing.T) {
+	functionErr := errors.New("exited code 1")
+
+	t.Run("before answering", func(t *testing.T) {
+		rt, envFile := useFakeKafkaRuntime(t, "ready")
+		job, _ := newKafkaJob(t, kafkaConfig())
+		job.Port = acceptAndCloseListener(t) // never answers
+		time.AfterFunc(500*time.Millisecond, func() { job.Errors <- functionErr })
+
+		start := time.Now()
+		err := startKafkaRuntime(t.Context(), job, 30*time.Second, rt)
+		if err == nil || !errors.Is(err, functionErr) || !strings.Contains(err.Error(), "the function exited before the Kafka runtime was ready") {
+			t.Fatalf("expected the function's exit to fail the run, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 10*time.Second {
+			t.Fatalf("the function's exit was detected only after %v", elapsed)
+		}
+		if _, err := os.Stat(envFile); err == nil {
+			t.Fatal("the Kafka runtime was started although the function exited")
+		}
+	})
+
+	t.Run("before the runtime is ready", func(t *testing.T) {
+		rt, envFile := useFakeKafkaRuntime(t, "unready")
+		job, _ := newKafkaJob(t, kafkaConfig())
+		// The function exits once the runtime serves (not ready).
+		ctx := t.Context()
+		go func() {
+			for ctx.Err() == nil {
+				time.Sleep(50 * time.Millisecond)
+				data, err := os.ReadFile(envFile)
+				if err != nil {
+					continue
+				}
+				m := regexp.MustCompile(`(?m)^LISTEN_ADDRESS=(.+)$`).FindSubmatch(data)
+				if m == nil {
+					continue
+				}
+				res, err := http.Get("http://" + string(m[1]) + readinessEndpoint)
+				if err != nil {
+					continue
+				}
+				res.Body.Close()
+				job.Errors <- functionErr
+				return
+			}
+		}()
+
+		start := time.Now()
+		err := startKafkaRuntime(t.Context(), job, 30*time.Second, rt)
+		if err == nil || !errors.Is(err, functionErr) || !strings.Contains(err.Error(), "the function exited before the Kafka runtime was ready") {
+			t.Fatalf("expected the function's exit to fail the run, got %v", err)
+		}
+		if elapsed := time.Since(start); elapsed > 10*time.Second {
+			t.Fatalf("the function's exit was detected only after %v", elapsed)
+		}
+		// The runtime was stopped: it no longer serves its health endpoints.
+		listen := readEnvFile(t, envFile)["LISTEN_ADDRESS"]
+		if res, err := http.Get("http://" + listen + readinessEndpoint); err == nil {
+			res.Body.Close()
+			t.Fatal("the Kafka runtime was left running after the function exited")
+		}
+	})
+}
+
+// TestFunctionExitedError ensures a function exiting while the run is
+// interrupted (Ctrl-C reaches it too) is reported as the cancellation, and
+// otherwise with its own error.
+func TestFunctionExitedError(t *testing.T) {
+	functionErr := errors.New("signal: interrupt")
+	if err := functionExitedError(t.Context(), functionErr); !errors.Is(err, functionErr) {
+		t.Errorf("expected the function's error, got %v", err)
+	}
+	if err := functionExitedError(t.Context(), nil); err == nil || !strings.Contains(err.Error(), "exit status 0") {
+		t.Errorf("expected an exit with status 0 to be an error saying so, got %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := functionExitedError(ctx, functionErr); !errors.Is(err, ErrContextCanceled) {
+		t.Errorf("expected the cancellation, got %v", err)
+	}
+}
+
 // TestWaitForFunctionHTTP ensures waiting for the function takes any HTTP
-// response, on the function's readiness endpoint, as the function answering.
+// response but 503, on the function's readiness endpoint, as the function
+// answering.
 func TestWaitForFunctionHTTP(t *testing.T) {
 	var path atomic.Value
 	function := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -410,6 +502,51 @@ func TestWaitForFunctionHTTP(t *testing.T) {
 	// A function that is up answers even when no time is left to wait.
 	if err := waitForFunctionHTTP(t.Context(), job, 0); err != nil {
 		t.Fatalf("the function answering was not checked once the timeout was used up: %v", err)
+	}
+}
+
+// TestWaitForFunctionHTTP_NotReady ensures a function answering 503 Service
+// Unavailable on its readiness endpoint is waited for until it answers
+// otherwise, and that a function never ready fails with that reason.
+func TestWaitForFunctionHTTP_NotReady(t *testing.T) {
+	var ready atomic.Bool
+	function := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !ready.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(function.Close)
+	_, port, err := net.SplitHostPort(function.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &Job{Host: "127.0.0.1", Port: port}
+
+	err = waitForFunctionHTTP(t.Context(), job, 1500*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "reported not ready (503)") {
+		t.Fatalf("expected a function stuck at 503 to fail as not ready, got %v", err)
+	}
+
+	time.AfterFunc(time.Second, func() { ready.Store(true) })
+	start := time.Now()
+	if err := waitForFunctionHTTP(t.Context(), job, 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed < time.Second {
+		t.Fatalf("the wait ended after %v, while the function still answered 503", elapsed)
+	}
+}
+
+// TestNewFunctionProbeClient ensures the function is probed without a proxy:
+// with a non-loopback --address, one set in the environment would otherwise
+// answer instead of the function.
+func TestNewFunctionProbeClient(t *testing.T) {
+	transport, ok := newFunctionProbeClient().Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("unexpected transport %T", newFunctionProbeClient().Transport)
+	}
+	if transport.Proxy != nil {
+		t.Fatal("the function probe uses a proxy")
 	}
 }
 
@@ -471,34 +608,71 @@ func TestStartKafkaRuntime_NoCommand(t *testing.T) {
 	}
 }
 
-// TestStartKafkaRuntime_ConfigErrors ensures invalid configuration fails the
-// run before any runtime is started.
-func TestStartKafkaRuntime_ConfigErrors(t *testing.T) {
+// TestClientRun_KafkaConfigErrors ensures Client.Run rejects run.kafka as
+// Function.Validate does, with the same messages, before starting the function:
+// every other command rejects these, too.
+func TestClientRun_KafkaConfigErrors(t *testing.T) {
 	rt := []string{filepath.Join(t.TempDir(), "never-started")} // fails to start
-
-	k := kafkaConfig()
-	k.Delivery = &DeliverySpec{BackoffDelay: "soon"}
-	job, _ := newKafkaJob(t, k)
-	if err := startKafkaRuntime(t.Context(), job, time.Second, rt); err == nil || !strings.Contains(err.Error(), "run.kafka.delivery.backoffDelay") {
-		t.Fatalf("expected a delivery validation error, got %v", err)
+	tests := []struct {
+		name   string
+		invoke string
+		edit   func(*KafkaConfig)
+		want   string
+	}{
+		{
+			name: "incomplete",
+			edit: func(k *KafkaConfig) { k.Topic = "" },
+			want: "run.kafka.topic is required",
+		},
+		{
+			name:   "not a CloudEvents function",
+			invoke: "http",
+			want:   "run.kafka is only supported with invoke: cloudevent",
+		},
+		{
+			name: "delivery",
+			edit: func(k *KafkaConfig) { k.Delivery = &DeliverySpec{BackoffDelay: "soon"} },
+			want: "run.kafka.delivery.backoffDelay",
+		},
+		{
+			name: "security protocol",
+			edit: func(k *KafkaConfig) { k.SecurityProtocol = "TLS" },
+			want: "run.kafka.securityProtocol must be one of",
+		},
+		{
+			// A reference func cannot use is rejected, rather than accepted
+			// by func run alone.
+			name: "SASL reference",
+			edit: func(k *KafkaConfig) {
+				k.SecurityProtocol = "SASL_PLAINTEXT"
+				k.SASL = &KafkaSASL{User: "u", Password: "{{ env:KAFKA_PASSWORD }}"}
+			},
+			want: "run.kafka.sasl.password has invalid reference format",
+		},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			k := kafkaConfig()
+			if tt.edit != nil {
+				tt.edit(k)
+			}
+			invoke := "cloudevent"
+			if tt.invoke != "" {
+				invoke = tt.invoke
+			}
+			f := Function{Root: t.TempDir(), Runtime: "go", Invoke: invoke, Created: time.Now(), Run: RunSpec{Kafka: k}}
+			job, _ := newKafkaJob(t, k)
+			runner := &stubRunner{job: job}
+			client := New(WithRunner(runner), WithKafkaRuntime(rt...))
 
-	// Security settings are validated too, as every other command validates
-	// them (Function.Validate): a reference func cannot use is rejected with
-	// the same message, rather than accepted by func run alone.
-	k = kafkaConfig()
-	k.SecurityProtocol = "SASL_PLAINTEXT"
-	k.SASL = &KafkaSASL{User: "u", Password: "{{ env:KAFKA_PASSWORD }}"}
-	job, _ = newKafkaJob(t, k)
-	if err := startKafkaRuntime(t.Context(), job, time.Second, rt); err == nil || !strings.Contains(err.Error(), "run.kafka.sasl.password has invalid reference format") {
-		t.Fatalf("expected the reference rejected as Function.Validate rejects it, got %v", err)
-	}
-
-	k = kafkaConfig()
-	k.SecurityProtocol = "TLS"
-	job, _ = newKafkaJob(t, k)
-	if err := startKafkaRuntime(t.Context(), job, time.Second, rt); err == nil || !strings.Contains(err.Error(), "run.kafka.securityProtocol must be one of") {
-		t.Fatalf("expected a security protocol validation error, got %v", err)
+			_, err := client.Run(t.Context(), f)
+			if err == nil || !strings.Contains(err.Error(), "invalid run.kafka: ") || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("expected an invalid run.kafka error containing %q, got %v", tt.want, err)
+			}
+			if runner.ran.Load() {
+				t.Fatal("the function was started despite the invalid run.kafka")
+			}
+		})
 	}
 }
 
@@ -506,12 +680,12 @@ func TestStartKafkaRuntime_ConfigErrors(t *testing.T) {
 // whichever runner runs the function, and stops the function when the runtime
 // cannot start, rather than leaving it running without Kafka delivery.
 func TestClientRun_KafkaRuntime(t *testing.T) {
-	f := Function{Root: t.TempDir(), Runtime: "go", Created: time.Now(), Run: RunSpec{Kafka: kafkaConfig()}}
+	f := Function{Root: t.TempDir(), Runtime: "go", Invoke: "cloudevent", Created: time.Now(), Run: RunSpec{Kafka: kafkaConfig()}}
 
 	t.Run("ready", func(t *testing.T) {
 		rt, _ := useFakeKafkaRuntime(t, "ready")
 		job, functionStopped := newKafkaJob(t, f.Run.Kafka)
-		client := New(WithRunner(stubRunner{job: job}), WithKafkaRuntime(rt...))
+		client := New(WithRunner(&stubRunner{job: job}), WithKafkaRuntime(rt...))
 
 		got, err := client.Run(t.Context(), f)
 		if err != nil {
@@ -528,7 +702,7 @@ func TestClientRun_KafkaRuntime(t *testing.T) {
 	t.Run("runtime fails", func(t *testing.T) {
 		rt, _ := useFakeKafkaRuntime(t, "exit")
 		job, functionStopped := newKafkaJob(t, f.Run.Kafka)
-		client := New(WithRunner(stubRunner{job: job}), WithKafkaRuntime(rt...))
+		client := New(WithRunner(&stubRunner{job: job}), WithKafkaRuntime(rt...))
 
 		if _, err := client.Run(t.Context(), f); err == nil {
 			t.Fatal("expected Run to fail when the Kafka runtime cannot start")
@@ -543,7 +717,7 @@ func TestClientRun_KafkaRuntime(t *testing.T) {
 // the function to answer and for the Kafka runtime to become ready together,
 // rather than applying to each in turn.
 func TestClientRun_KafkaStartTimeout(t *testing.T) {
-	f := Function{Root: t.TempDir(), Runtime: "go", Created: time.Now(), Run: RunSpec{Kafka: kafkaConfig()}}
+	f := Function{Root: t.TempDir(), Runtime: "go", Invoke: "cloudevent", Created: time.Now(), Run: RunSpec{Kafka: kafkaConfig()}}
 	rt, _ := useFakeKafkaRuntime(t, "unready")
 	// Built with -race, the fake runtime would sleep a second before exiting.
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
@@ -564,7 +738,7 @@ func TestClientRun_KafkaStartTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	job.Port = port
-	client := New(WithRunner(stubRunner{job: job}), WithKafkaRuntime(rt...))
+	client := New(WithRunner(&stubRunner{job: job}), WithKafkaRuntime(rt...))
 
 	start := time.Now()
 	_, err = client.Run(t.Context(), f, RunWithStartTimeout(4*time.Second))
@@ -594,10 +768,10 @@ func TestClientRun_KafkaStartTimeout(t *testing.T) {
 // it builds, does not use up the Kafka runtime's share of it: the function and
 // the runtime start in time once the build is done.
 func TestClientRun_KafkaSlowBuild(t *testing.T) {
-	f := Function{Root: t.TempDir(), Runtime: "go", Created: time.Now(), Run: RunSpec{Kafka: kafkaConfig()}}
+	f := Function{Root: t.TempDir(), Runtime: "go", Invoke: "cloudevent", Created: time.Now(), Run: RunSpec{Kafka: kafkaConfig()}}
 	rt, _ := useFakeKafkaRuntime(t, "ready")
 	job, _ := newKafkaJob(t, f.Run.Kafka)
-	client := New(WithRunner(stubRunner{job: job, delay: 4 * time.Second}), WithKafkaRuntime(rt...))
+	client := New(WithRunner(&stubRunner{job: job, delay: 4 * time.Second}), WithKafkaRuntime(rt...))
 
 	got, err := client.Run(t.Context(), f, RunWithStartTimeout(3*time.Second))
 	if err != nil {
@@ -612,9 +786,11 @@ func TestClientRun_KafkaSlowBuild(t *testing.T) {
 type stubRunner struct {
 	job   *Job
 	delay time.Duration // how long the function takes to start
+	ran   atomic.Bool   // set once Run is called
 }
 
-func (r stubRunner) Run(context.Context, Function, string, time.Duration) (*Job, error) {
+func (r *stubRunner) Run(context.Context, Function, string, time.Duration) (*Job, error) {
+	r.ran.Store(true)
 	time.Sleep(r.delay)
 	return r.job, nil
 }
@@ -709,6 +885,33 @@ func TestKafkaRuntimeEnv_Credentials(t *testing.T) {
 		if strings.Contains(w, "s3cret") {
 			t.Errorf("a warning reveals a credential: %q", w)
 		}
+	}
+}
+
+// TestResolveKafkaTLSPaths ensures relative TLS file paths are taken relative
+// to the function's directory, absolute ones are kept, and run.kafka itself is
+// not modified.
+func TestResolveKafkaTLSPaths(t *testing.T) {
+	root := t.TempDir()
+	abs := filepath.Join(t.TempDir(), "client.crt")
+	k := kafkaConfig()
+	k.TLS = &KafkaTLS{CACert: filepath.Join("certs", "ca.pem"), ClientCert: abs, SkipVerify: true}
+
+	got := resolveKafkaTLSPaths(k, root)
+	want := KafkaTLS{CACert: filepath.Join(root, "certs", "ca.pem"), ClientCert: abs, SkipVerify: true}
+	if *got.TLS != want {
+		t.Fatalf("got %+v, want %+v", *got.TLS, want)
+	}
+	if k.TLS.CACert != filepath.Join("certs", "ca.pem") {
+		t.Fatalf("run.kafka itself was modified: %+v", *k.TLS)
+	}
+	if got.Topic != k.Topic || got.Brokers != k.Brokers {
+		t.Fatalf("the rest of run.kafka was not kept: %+v", got)
+	}
+
+	k.TLS = nil
+	if got := resolveKafkaTLSPaths(k, root); got.TLS != nil {
+		t.Fatalf("expected no TLS, got %+v", *got.TLS)
 	}
 }
 

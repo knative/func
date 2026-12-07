@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -78,19 +79,14 @@ func kafkaConfigured(k *KafkaConfig) bool {
 // stops consuming first), and an unexpected exit is reported on job.Errors like
 // the function's own. When run.kafka is not configured this does nothing; when
 // there is no command to start the runtime with, it warns and does nothing.
+// run.kafka is expected to be valid (ValidateKafka): Client.Run validates it
+// before starting the function.
 func startKafkaRuntime(ctx context.Context, job *Job, timeout time.Duration, command []string) error {
 	k := job.Function.Run.Kafka
 	if !kafkaConfigured(k) {
 		return nil
 	}
-
-	// Validate as the cluster deployers do before building the sidecar, so a
-	// malformed value fails with func's message rather than as a runtime crash,
-	// and a value every other command rejects is rejected here too.
-	if errs := append(ValidateKafkaSecurity(k), ValidateKafkaDelivery(k)...); len(errs) > 0 {
-		return fmt.Errorf("invalid run.kafka: %s", strings.Join(errs, "; "))
-	}
-	config, warnings := kafkaRuntimeEnv(k)
+	config, warnings := kafkaRuntimeEnv(resolveKafkaTLSPaths(k, job.Function.Root))
 
 	if len(command) == 0 {
 		fmt.Fprintf(os.Stderr, "Warning: run.kafka is configured, but no Kafka runtime is set up for this run, so the function will not receive records from topic %q.\n", k.Topic)
@@ -105,6 +101,9 @@ func startKafkaRuntime(ctx context.Context, job *Job, timeout time.Duration, com
 	// the function listens. The runtime only dials the target before
 	// consuming, so wait until the function itself answers HTTP: a delivery
 	// failing on every attempt of a finite run.kafka.delivery.retry is dropped.
+	// This wait, and the one for the runtime below, end at once with the
+	// function's error if the function exits meanwhile (a container crashing
+	// as it starts, say), rather than at the start timeout.
 	start := time.Now()
 	deadline := start.Add(timeout)
 	if err := waitForFunctionHTTP(ctx, job, timeout); err != nil {
@@ -138,7 +137,7 @@ func startKafkaRuntime(ctx context.Context, job *Job, timeout time.Duration, com
 	if err != nil {
 		return err
 	}
-	if err = rt.waitReady(ctx, "http://"+listen+readinessEndpoint, time.Until(deadline), job.verbose); err != nil {
+	if err = rt.waitReady(ctx, "http://"+listen+readinessEndpoint, time.Until(deadline), job.Errors, job.verbose); err != nil {
 		rt.stop()
 		if errors.Is(err, errKafkaRuntimeNotReady) {
 			return kafkaRuntimeNotReadyError(timeout, functionTook)
@@ -160,10 +159,12 @@ func startKafkaRuntime(ctx context.Context, job *Job, timeout time.Duration, com
 }
 
 // waitForFunctionHTTP waits up to timeout for the function running as job to
-// answer an HTTP request on its readiness endpoint. Any response will do: it
-// shows the function itself accepted the connection, whatever the endpoint
-// reports, and functions of every language answer it (see
-// k8s.SetHealthEndpoints for the path).
+// answer an HTTP request on its readiness endpoint with anything but 503
+// Service Unavailable, which a function answers while it is not ready yet. Any
+// other response will do, 404 included: it shows the function itself accepted
+// the connection, and functions of every language answer it (see
+// k8s.SetHealthEndpoints for the path). It fails at once if the function exits
+// meanwhile (reported on job.Errors).
 func waitForFunctionHTTP(ctx context.Context, job *Job, timeout time.Duration) error {
 	path := job.Function.Deploy.HealthEndpoints.Readiness
 	if path == "" {
@@ -172,40 +173,62 @@ func waitForFunctionHTTP(ctx context.Context, job *Job, timeout time.Duration) e
 	uri := strings.TrimSuffix(kafkaFunctionTarget(job.Host, job.Port), "/") + path
 	deadlineCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	client := &http.Client{Timeout: 2 * time.Second}
+	client := newFunctionProbeClient()
+	defer client.CloseIdleConnections()
 	// The first attempt is made however little of the timeout is left, so a
 	// function that is up is never reported as not answering.
 	reqCtx := ctx
+	notReady := false // the last attempt got a 503
 	for {
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, uri, nil)
 		if err != nil {
 			return fmt.Errorf("checking the function at %v: %w", uri, err)
 		}
-		if resp, err := client.Do(req); err == nil {
+		resp, err := client.Do(req)
+		if err == nil {
 			_ = resp.Body.Close()
-			return nil
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				return nil
+			}
 		}
+		notReady = err == nil
 		reqCtx = deadlineCtx
 		select {
+		case err := <-job.Errors:
+			return functionExitedError(ctx, err)
 		case <-deadlineCtx.Done():
-			if errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
-				return fmt.Errorf("the function did not answer at %v within the start timeout, so the Kafka runtime was not started", uri)
+			if !errors.Is(deadlineCtx.Err(), context.DeadlineExceeded) {
+				return ErrContextCanceled
 			}
-			return ErrContextCanceled
+			if notReady {
+				return fmt.Errorf("the function reported not ready (503) at %v until the start timeout ended, so the Kafka runtime was not started", uri)
+			}
+			return fmt.Errorf("the function did not answer at %v within the start timeout, so the Kafka runtime was not started", uri)
 		case <-time.After(kafkaRuntimeReadyInterval):
 		}
 	}
+}
+
+// newFunctionProbeClient returns the HTTP client waitForFunctionHTTP probes the
+// function with. It never uses a proxy: the function runs on this host, but a
+// proxy set in the environment applies to a non-loopback --address, and the
+// proxy's error response would be taken for the function answering. The
+// runtime's own deliveries use no proxy either.
+func newFunctionProbeClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	return &http.Client{Timeout: 2 * time.Second, Transport: transport}
 }
 
 // kafkaRuntimeEnv returns the runtime's configuration environment for
 // run.kafka: the variables KafkaConnectionEnvs and KafkaDeliveryEnvs give, the
 // same the cluster deployers set on the sidecar. TLS files are read by the
 // runtime, which runs on this host, so their paths are host paths whichever
-// runner runs the function. SASL credentials are used as given: an inline
-// value, or a cluster {{ secret:... }} or {{ configMap:... }} reference, which
-// has no local meaning, so the runtime would authenticate with the reference
-// text itself; a warning naming the field is returned for each, to be shown to
-// the user.
+// runner runs the function (see resolveKafkaTLSPaths). SASL credentials are
+// used as given: an inline value, or a cluster {{ secret:... }} or
+// {{ configMap:... }} reference, which has no local meaning, so the runtime
+// would authenticate with the reference text itself; a warning naming the
+// field is returned for each, to be shown to the user.
 func kafkaRuntimeEnv(k *KafkaConfig) (env, warnings []string) {
 	for _, e := range append(KafkaConnectionEnvs(k), KafkaDeliveryEnvs(k)...) {
 		if e.Field != "" && strings.HasPrefix(e.Value, "{{") {
@@ -214,6 +237,24 @@ func kafkaRuntimeEnv(k *KafkaConfig) (env, warnings []string) {
 		env = append(env, e.Name+"="+e.Value)
 	}
 	return env, warnings
+}
+
+// resolveKafkaTLSPaths returns k with its relative TLS file paths joined to the
+// function's directory (root), so they name the same files however func is
+// started: the runtime runs in func's working directory, which differs from
+// the function's with `func run --path`. k itself is not modified.
+func resolveKafkaTLSPaths(k *KafkaConfig, root string) *KafkaConfig {
+	if k.TLS == nil {
+		return k
+	}
+	resolved, tls := *k, *k.TLS
+	for _, path := range []*string{&tls.CACert, &tls.ClientCert, &tls.ClientKey} {
+		if *path != "" && !filepath.IsAbs(*path) {
+			*path = filepath.Join(root, *path)
+		}
+	}
+	resolved.TLS = &tls
+	return &resolved
 }
 
 // withoutKafkaRuntimeEnv returns environ without the variables that configure
@@ -335,10 +376,25 @@ func kafkaRuntimeNotReadyError(timeout, functionTook time.Duration) error {
 	return fmt.Errorf("the Kafka runtime did not become ready within the %v start timeout%s: check that run.kafka.brokers is reachable, the topic exists and the credentials are valid", timeout, share)
 }
 
+// functionExitedError is the error for a function that exited while the Kafka
+// runtime was being started, err being what its runner reported on the job's
+// error channel. Interrupting the run (ctx) interrupts the function too, so it
+// may have exited because of the cancellation rather than on its own.
+func functionExitedError(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ErrContextCanceled
+	}
+	if err == nil {
+		return errors.New("the function exited before the Kafka runtime was ready (exit status 0)")
+	}
+	return fmt.Errorf("the function exited before the Kafka runtime was ready (%w)", err)
+}
+
 // waitReady polls the runtime's readiness endpoint at uri until it reports
-// ready, the runtime exits, timeout elapses (errKafkaRuntimeNotReady) or ctx
+// ready, the runtime exits, the function exits (an error received on
+// functionErrs, the job's), timeout elapses (errKafkaRuntimeNotReady) or ctx
 // is canceled.
-func (p *kafkaRuntimeProcess) waitReady(ctx context.Context, uri string, timeout time.Duration, verbose bool) error {
+func (p *kafkaRuntimeProcess) waitReady(ctx context.Context, uri string, timeout time.Duration, functionErrs <-chan error, verbose bool) error {
 	if verbose {
 		fmt.Printf("Waiting for %v\n", uri)
 	}
@@ -360,6 +416,8 @@ func (p *kafkaRuntimeProcess) waitReady(ctx context.Context, uri string, timeout
 				return ErrContextCanceled
 			}
 			return fmt.Errorf("the Kafka runtime exited before becoming ready (%v); see its %q output above", exitDescription(p.err), strings.TrimSpace(kafkaRuntimeLogPrefix))
+		case err := <-functionErrs:
+			return functionExitedError(ctx, err)
 		case <-ctx.Done():
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return errKafkaRuntimeNotReady

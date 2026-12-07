@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ory/viper"
@@ -173,6 +174,12 @@ func runRun(cmd *cobra.Command, newClient ClientFactory) (err error) {
 		return
 	}
 
+	// Reject an invalid run.kafka before building, as every other command
+	// does. (Client.Run checks it too, for other callers.)
+	if errs := fn.ValidateKafka(f.Run.Kafka, f.Invoke); len(errs) > 0 {
+		return fmt.Errorf("invalid run.kafka: %s", strings.Join(errs, "; "))
+	}
+
 	container := f.Build.Builder != "host"
 
 	// LEGACY PYTHON: host runner can't run old parliament functions — reject.
@@ -274,10 +281,10 @@ func runRun(cmd *cobra.Command, newClient ClientFactory) (err error) {
 		return wrapRunError(err, cfg.Address)
 	}
 	defer func() {
-		// Not assigned to err: that would discard the runtime error that ended
-		// the run (see job.Errors below).
+		// Joined with err rather than assigned to it, which would discard the
+		// runtime error that ended the run (see job.Errors below).
 		if stopErr := job.Stop(); stopErr != nil {
-			fmt.Fprintf(cmd.OutOrStderr(), "Job stop error. %v", stopErr)
+			err = errors.Join(err, fmt.Errorf("stopping the function: %w", stopErr))
 		}
 	}()
 

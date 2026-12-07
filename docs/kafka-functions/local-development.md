@@ -4,8 +4,8 @@ This page covers how to develop and test a Kafka function on your machine.
 
 ## What runs locally
 
-When `run.kafka` is fully configured (brokers, topic and consumer group), `func run`
-starts the **Kafka runtime** as a process next to your function. It is the program
+When `run.kafka` is set, `func run` starts the **Kafka runtime** as a process next
+to your function. It is the program
 that runs as the sidecar when the function is deployed, possibly at a newer version
 (see [Where the runtime comes from](#where-the-runtime-comes-from)):
 it consumes the topic and POSTs each record to the function as a CloudEvent,
@@ -43,8 +43,10 @@ Function running on 127.0.0.1:8080
 
 ### Configuring a local run
 
-`func run` uses the `run.kafka` block from `func.yaml` as it is, so check it makes
-sense from your machine:
+`func run` rejects a `run.kafka` block that `func deploy` rejects, before building
+or starting the function: it needs `brokers`, `topic` and `consumerGroup`, and the
+function must have `invoke: cloudevent`. Otherwise it uses the block as it is, so
+check it makes sense from your machine:
 
 - **Brokers** must be reachable from your machine. An in-cluster address such as
   `my-cluster-kafka-bootstrap.kafka:9092` is not; point at a broker you can reach,
@@ -58,8 +60,8 @@ sense from your machine:
   produced right after that, before the runtime has looked up where the topic ends.
 - **TLS files** (`tls.caCert`, `tls.clientCert`, `tls.clientKey`) are read by the
   runtime from your machine's filesystem, so for a local run they must be paths on
-  your machine. (Deployed, they are paths inside the sidecar, mounted from
-  `run.volumes`.)
+  your machine; a relative path is relative to the function's directory. (Deployed,
+  they are paths inside the sidecar, mounted from `run.volumes`.)
 - **SASL credentials** given as inline values are used as is. A
   `{{ secret:name:key }}` or `{{ configMap:name:key }}` reference names a cluster
   resource that `func run` cannot read: it is passed to the runtime verbatim, so

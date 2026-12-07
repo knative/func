@@ -136,9 +136,9 @@ port.
   with a warning.
 - **Lifecycle.** `func run` starts the runtime only once the function answers HTTP
   (a container's published port accepts connections before the function in it
-  listens), then waits for the runtime's `/health/readiness` (ready once its
+  listens) with anything but the 503 a function not ready yet answers, then waits for the runtime's `/health/readiness` (ready once its
   consumer has joined the group, with or without partitions), and fails at once if
-  the runtime exits first. The function gets the run's start timeout to start, as
+  the runtime or the function exits first. The function gets the run's start timeout to start, as
   any function does (a build before it does not count); waiting for it to answer and
   for the runtime to become ready then share one more. An unexpected exit afterwards
   ends the run like a function crash. Stopping the job stops the runtime before the

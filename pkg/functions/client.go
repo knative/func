@@ -1151,6 +1151,13 @@ func (c *Client) Run(ctx context.Context, f Function, options ...RunOption) (job
 		return nil, fmt.Errorf("can not run an uninitialized function")
 	}
 
+	// Reject an invalid run.kafka, as every other command does, rather than run
+	// a function that receives nothing (an incomplete block) or receives
+	// records it was not written for (not invoke: cloudevent).
+	if errs := ValidateKafka(f.Run.Kafka, f.Invoke); len(errs) > 0 {
+		return nil, fmt.Errorf("invalid run.kafka: %s", strings.Join(errs, "; "))
+	}
+
 	// timeout for this run task.
 	timeout := c.startTimeout    // client's global setting is the default
 	if f.Run.StartTimeout != 0 { // Function value, if defined, takes precedence

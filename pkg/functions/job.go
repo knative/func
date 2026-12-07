@@ -57,16 +57,20 @@ func NewJob(f Function, host, port string, errs chan error, onStop func() error,
 	return j, os.MkdirAll(j.Dir(), os.ModePerm)
 }
 
-// Stop the Job, running the provided stop delegate and removing runtime
-// metadata from disk.
+// Stop the Job, running the provided stop delegate and then removing runtime
+// metadata from disk. The delegate goes first, as it stops the function, which
+// may use files in the job's directory until it exits (a host-run Python
+// function its virtual environment), and Windows cannot remove the files of a
+// running program.
 func (j *Job) Stop() error {
+	err := j.onStop()
 	if j.verbose {
 		fmt.Printf("rm %v\n", j.Dir())
 	}
-	if err := os.RemoveAll(j.Dir()); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: unable to remove run directory. %v", err)
+	if rmErr := os.RemoveAll(j.Dir()); rmErr != nil {
+		fmt.Fprintf(os.Stderr, "warning: unable to remove run directory. %v\n", rmErr)
 	}
-	return j.onStop()
+	return err
 }
 
 // Directory within which all data about this current job is placed.
