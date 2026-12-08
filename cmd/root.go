@@ -273,9 +273,9 @@ func deriveNameAndAbsolutePathFromPath(path string) (string, string) {
 		return "", ""
 	}
 
-	// Get the name of the function, which equals to name of the current directory
-	pathParts := strings.Split(strings.TrimRight(path, string(os.PathSeparator)), string(os.PathSeparator))
-	return pathParts[len(pathParts)-1], absPath
+	// The function name is the name of the resolved directory, so paths
+	// such as "foo/." or "foo/bar/.." resolve to "foo".
+	return filepath.Base(absPath), absPath
 }
 
 func mergeEnvs(envs []fn.Env, envToUpdate *util.OrderedMap, envToRemove []string) ([]fn.Env, int, error) {
