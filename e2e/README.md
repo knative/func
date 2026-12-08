@@ -105,6 +105,14 @@ the `kn-func` plugged in use `FUNC_E2E_BIN=/path/to/kn FUNC_E2E_PLUGIN=func`.
 `registry.localtest.me/func`. This is used for local builds that push from the
 developer's machine to the registry.
 
+`FUNC_E2E_REGISTRY_INSECURE`: if true, func skips TLS verification with
+`FUNC_E2E_REGISTRY`, for a registry whose certificate the machine running the
+tests does not trust (such as one behind an OpenShift Route with the cluster's
+self-signed router certificate). Defaults to true for
+`registry.localtest.me`, which serves plain HTTP, and false otherwise. Set this
+rather than `FUNC_REGISTRY_INSECURE`: the tests run func with a cleared
+environment.
+
 `FUNC_E2E_CLUSTER_REGISTRY`: specifies the cluster-internal registry URL used
 for in-cluster (remote) builds with Tekton. This registry must be accessible
 from within the cluster. Format: `registry.namespace.svc.cluster.local:port/path`.
