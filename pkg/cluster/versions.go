@@ -13,6 +13,7 @@ const (
 	kedaVersion          = "v2.17.0"
 	kedaHTTPAddOnVersion = "v0.12.0"
 	metalLBVersion       = "v0.13.7"
+	strimziVersion       = "1.3.0" // keep in sync with Strimzi in hack/component-versions.json
 )
 
 // Tool versions — only tools we download and manage.

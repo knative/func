@@ -82,7 +82,7 @@ NAME
 
 SYNOPSIS
 	{{rootCmdUse}} cluster create [-n|--name] [--domain] [--serving] [--eventing]
-	             [--tekton] [--keda] [--container-engine]
+	             [--tekton] [--keda] [--kafka] [--container-engine]
 	             [--namespace] [--pac-host]
 	             [--skip-binaries] [--skip-registry-config] [--no-cleanup]
 	             [--retries]
@@ -99,11 +99,17 @@ DESCRIPTION
 	  export KUBECONFIG=~/.config/func/clusters/func.local/kubeconfig.yaml
 
 	Installed components are controlled by the --serving, --eventing,
-	--tekton, and --keda flags. --serving and --eventing default to true
-	(hack/cluster.sh always installs Serving). Contour is always present for
+	--tekton, --keda and --kafka flags. --serving and --eventing default to
+	true (hack/cluster.sh always installs Serving). Contour is always present for
 	the registry host Ingress: with Serving (default path) or standalone when
 	--serving=false. Required binaries are downloaded into the func config
 	directory on first use unless --skip-binaries is set.
+
+	--kafka installs the Strimzi operator and a single-node Kafka broker in
+	the "kafka" namespace, reachable in the cluster at
+	func-kafka-kafka-bootstrap.kafka.svc:9093 (TLS + SCRAM-SHA-512). It also
+	creates the topic "test-topic" and the user "test-kafka-user", whose
+	password is in the Secret "test-kafka-user" in the "kafka" namespace.
 
 EXAMPLES
 	o Create a default development cluster (Serving + Eventing + registry)
@@ -111,6 +117,9 @@ EXAMPLES
 
 	o Create a minimal cluster (Kubernetes + Contour + registry; no Serving/Eventing)
 	  $ {{rootCmdUse}} cluster create --serving=false --eventing=false
+
+	o Create a cluster with KEDA and a Kafka broker, for Kafka functions
+	  $ {{rootCmdUse}} cluster create --keda --kafka
 
 	o Create a cluster with a custom name and domain
 	  $ {{rootCmdUse}} cluster create --name myproject --domain example.local
@@ -120,7 +129,7 @@ EXAMPLES
 `,
 
 		PreRunE: bindEnv("name", "retries", "serving", "eventing", "tekton",
-			"keda", "domain", "container-engine", "namespace",
+			"keda", "kafka", "domain", "container-engine", "namespace",
 			"pac-host", "skip-binaries",
 			"skip-registry-config", "no-cleanup"),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -148,6 +157,8 @@ EXAMPLES
 		"Install Tekton + Pipelines-as-Code for in-cluster (remote) builds ($FUNC_CLUSTER_TEKTON)")
 	cmd.Flags().Bool("keda", false,
 		"Install KEDA ($FUNC_CLUSTER_KEDA)")
+	cmd.Flags().Bool("kafka", false,
+		"Install a single-node Kafka broker (Strimzi) ($FUNC_CLUSTER_KAFKA)")
 	cmd.Flags().String("domain", "localtest.me",
 		"DNS domain for services ($FUNC_CLUSTER_DOMAIN)")
 	cmd.Flags().String("container-engine", "",
@@ -174,6 +185,7 @@ func newClusterCreateConfig() cluster.ClusterConfig {
 		Eventing:                viper.GetBool("eventing"),
 		Tekton:                  viper.GetBool("tekton"),
 		Keda:                    viper.GetBool("keda"),
+		Kafka:                   viper.GetBool("kafka"),
 		Retries:                 viper.GetInt("retries"),
 		Namespace:               viper.GetString("namespace"),
 		PacHost:                 viper.GetString("pac-host"),

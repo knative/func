@@ -20,6 +20,7 @@ type ClusterConfig struct {
 	Eventing bool // Install Knative Eventing (default: true)
 	Tekton   bool // Install Tekton + PAC (default: false)
 	Keda     bool // Install KEDA + HTTP add-on (default: false)
+	Kafka    bool // Install a Strimzi Kafka broker (default: false)
 
 	// Operational
 	Retries   int    // Max allocation attempts (default: 1)
