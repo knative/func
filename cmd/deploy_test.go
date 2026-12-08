@@ -23,6 +23,7 @@ import (
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
 	"knative.dev/func/pkg/keda"
+	"knative.dev/func/pkg/knative"
 	"knative.dev/func/pkg/mock"
 	. "knative.dev/func/pkg/testing"
 )
@@ -3147,6 +3148,118 @@ func TestDeploy_DeployerSwitch(t *testing.T) {
 			}
 			if !deployer.DeployInvoked {
 				t.Fatal("expected the deployer to run when the switch is allowed")
+			}
+		})
+	}
+}
+
+// TestDeploy_KafkaDefaultDeployer ensures a function consuming Kafka deploys
+// with the keda deployer when no deployer is chosen, and that a deployer chosen
+// in any of the ways one can be is kept. A chosen knative is kept too, so the
+// knative deployer goes on to reject run.kafka.
+func TestDeploy_KafkaDefaultDeployer(t *testing.T) {
+	kafka := &fn.KafkaConfig{Brokers: "kafka:9092", Topic: "orders", ConsumerGroup: "orders"}
+	const rejected = "not supported on the knative deployer"
+
+	for _, tt := range []struct {
+		name      string
+		kafka     *fn.KafkaConfig
+		flag      string // --deployer
+		env       string // FUNC_DEPLOYER
+		requested string // func.yaml deployer
+		deployed  string // func.yaml deploy.deployer
+		global    string // global config deployer
+		want      string // deployer the client is asked to deploy with
+		wantNote  bool   // whether the keda default is announced
+		wantErr   string
+	}{
+		{name: "kafka, none chosen: keda", kafka: kafka, want: deployers.Keda, wantNote: true},
+		{name: "kafka, --deployer knative: rejected", kafka: kafka, flag: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "kafka, FUNC_DEPLOYER knative: rejected", kafka: kafka, env: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "kafka, func.yaml deployer knative: rejected", kafka: kafka, requested: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "kafka, deployed with knative: rejected", kafka: kafka, deployed: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "kafka, global config knative: rejected", kafka: kafka, global: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "kafka, --deployer keda", kafka: kafka, flag: deployers.Keda, want: deployers.Keda},
+		{name: "kafka, --deployer raw", kafka: kafka, flag: deployers.Kubernetes, want: deployers.Kubernetes},
+		{name: "kafka, global config raw", kafka: kafka, global: deployers.Kubernetes, want: deployers.Kubernetes},
+		{name: "no kafka, none chosen: the static default", want: deployers.Default},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			if tt.env != "" {
+				t.Setenv("FUNC_DEPLOYER", tt.env)
+			}
+			if tt.global != "" {
+				if err := config.CreatePaths(); err != nil {
+					t.Fatal(err)
+				}
+				if err := (config.Global{Deployer: tt.global}).Write(config.File()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f := fn.Function{
+				Runtime:  "go",
+				Template: "cloudevents",
+				Invoke:   "cloudevent", // required by run.kafka
+				Root:     root,
+				Registry: TestRegistry,
+				Deployer: tt.requested,
+				Run:      fn.RunSpec{Kafka: tt.kafka},
+			}
+			if tt.deployed != "" {
+				f.Deploy = fn.DeploySpec{Namespace: "myns", Deployer: tt.deployed}
+			}
+			if _, err := fn.New().Init(f); err != nil {
+				t.Fatal(err)
+			}
+
+			// Record the deployer the client is asked for. The client deploys
+			// knative with the knative deployer, which rejects run.kafka before
+			// reaching a cluster, so the real one stands in for it here.
+			var got string
+			deployer := mock.NewDeployer()
+			mockDeploy := deployer.DeployFn
+			deployer.DeployFn = func(ctx context.Context, f fn.Function) (fn.DeploymentResult, error) {
+				got = f.Deployer
+				if f.Deployer == deployers.Knative && f.Run.Kafka != nil {
+					return knative.NewDeployer().Deploy(ctx, f)
+				}
+				return mockDeploy(ctx, f)
+			}
+
+			var out bytes.Buffer
+			cmd := NewDeployCmd(NewTestClient(fn.WithDeployer(deployer)))
+			cmd.SetOut(&out)
+			args := []string{"--namespace", "myns"}
+			if tt.flag != "" {
+				args = append(args, "--deployer", tt.flag)
+			}
+			cmd.SetArgs(args)
+			err := cmd.Execute()
+
+			if got != tt.want {
+				t.Fatalf("expected the %q deployer, got %q (err: %v)", tt.want, got, err)
+			}
+			if noted := strings.Contains(out.String(), "no deployer was chosen"); noted != tt.wantNote {
+				t.Fatalf("expected the keda default announced: %v, got output:\n%s", tt.wantNote, out.String())
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("expected an error containing %q, got: %v", tt.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Persisted, so a redeploy keeps it.
+			loaded, err := fn.NewFunction(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Deployer != tt.want || loaded.Deploy.Deployer != tt.want {
+				t.Fatalf("expected %q persisted as deployer and deploy.deployer, got %q and %q", tt.want, loaded.Deployer, loaded.Deploy.Deployer)
 			}
 		})
 	}

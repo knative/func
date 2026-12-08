@@ -183,7 +183,7 @@ EXAMPLES
 	cmd.Flags().StringP("builder", "b", cfg.Builder,
 		fmt.Sprintf("Builder to use when creating the function's container. Currently supported builders are %s.", KnownBuilders()))
 	cmd.Flags().String("deployer", cfg.Deployer,
-		fmt.Sprintf("Type of deployment to use: '%s' for Knative Service, '%s' for Kubernetes Deployment, or '%s' for Deployment scaled by KEDA (HTTP or Kafka triggers) ($FUNC_DEPLOYER)", deployers.Knative, deployers.Kubernetes, deployers.Keda))
+		fmt.Sprintf("Type of deployment to use: '%s' for Knative Service, '%s' for Kubernetes Deployment, or '%s' for Deployment scaled by KEDA (HTTP or Kafka triggers). A function with run.kafka and no deployer chosen uses '%s'. ($FUNC_DEPLOYER)", deployers.Knative, deployers.Kubernetes, deployers.Keda, deployers.Keda))
 	cmd.Flags().StringP("registry", "r", cfg.Registry,
 		"Container registry + registry namespace. (ex 'ghcr.io/myuser').  The full image name is automatically determined using this along with function name. ($FUNC_REGISTRY)")
 	cmd.Flags().Bool("registry-insecure", cfg.RegistryInsecure, "Skip TLS certificate verification when communicating in HTTPS with the registry. The value is persisted over consecutive runs ($FUNC_REGISTRY_INSECURE)")
@@ -301,6 +301,16 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 		// Check if function exists BEFORE prompting for config
 		if !f.Initialized() {
 			return NewErrNotInitializedFromPath(f.Root, "deploy")
+		}
+
+		// A function consuming Kafka needs the Kafka runtime sidecar, which
+		// the default (knative) deployer does not inject and so rejects
+		// run.kafka. With no deployer chosen, use keda, which injects the
+		// sidecar and scales on consumer lag. A chosen deployer is kept,
+		// knative included.
+		if f.Run.Kafka != nil && !deployerChosen(cmd, f) {
+			cfg.Deployer = deployers.Keda
+			fmt.Fprintf(cmd.OutOrStdout(), "Info: run.kafka is set and no deployer was chosen. Deploying with the %s deployer.\n", deployers.Keda)
 		}
 
 		// Now that we know function exists, proceed with prompting
@@ -1101,4 +1111,16 @@ func gitFunction(cmd *cobra.Command, cfg deployConfig) (f fn.Function, _ deployC
 func flagGiven(cmd *cobra.Command, flag string) bool {
 	env := "FUNC_" + strings.ToUpper(strings.ReplaceAll(flag, "-", "_"))
 	return cmd.Flags().Changed(flag) || os.Getenv(env) != ""
+}
+
+// deployerChosen reports whether a deployer was chosen for f rather than left
+// to the static default: with --deployer or FUNC_DEPLOYER, in func.yaml (the
+// deployer requested, or the one it is deployed with), or in the global config.
+func deployerChosen(cmd *cobra.Command, f fn.Function) bool {
+	if flagGiven(cmd, "deployer") || f.Deployer != "" || f.Deploy.Deployer != "" {
+		return true
+	}
+	// Read the file as is: config.NewDefault fills in the static default.
+	global, err := config.Load(config.File())
+	return err == nil && global.Deployer != ""
 }
