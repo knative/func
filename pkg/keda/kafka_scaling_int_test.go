@@ -19,19 +19,7 @@ import (
 	"knative.dev/func/pkg/k8s"
 	"knative.dev/func/pkg/keda"
 	testingk8s "knative.dev/func/pkg/testing/k8s"
-)
-
-// Kafka cluster provisioned by hack/cluster.sh when FUNC_CLUSTER_KAFKA=true:
-// a single-node Strimzi broker named func-kafka in the kafka namespace, with a
-// TLS + SCRAM-SHA-512 listener on 9093, a test-topic topic, and a test-kafka-user
-// user. The operator publishes the cluster CA cert and the user's SASL password
-// as secrets, which this test copies into the per-test namespace.
-const (
-	kafkaNamespace      = "kafka"
-	kafkaClusterName    = "func-kafka"
-	kafkaBootstrap      = kafkaClusterName + "-kafka-bootstrap." + kafkaNamespace + ".svc:9093"
-	kafkaCASecretName   = kafkaClusterName + "-cluster-ca-cert"
-	kafkaUserSecretName = "test-kafka-user"
+	"knative.dev/func/pkg/testing/strimzi"
 )
 
 var (
@@ -76,11 +64,12 @@ func TestInt_KafkaScaling(t *testing.T) {
 	// Copy the broker's CA cert and the user's SASL password from the operator-
 	// managed secrets in the kafka namespace into the per-test namespace, so the
 	// sidecar can actually authenticate against the real broker.
-	caCert := readClusterSecretKey(t, ctx, cliSet, kafkaNamespace, kafkaCASecretName, "ca.crt")
+	broker := strimzi.NewBroker(t, ctx)
+	caCert := broker.SecretKey(t, ctx, strimzi.CASecret, "ca.crt")
 	caSecretName := name + "-ca"
 	createSecretForTest(t, ctx, cliSet, ns, caSecretName, map[string][]byte{"ca.crt": caCert})
 
-	saslPassword := readClusterSecretKey(t, ctx, cliSet, kafkaNamespace, kafkaUserSecretName, "password")
+	saslPassword := broker.SecretKey(t, ctx, strimzi.User, "password")
 	userSecretName := name + "-user"
 	createSecretForTest(t, ctx, cliSet, ns, userSecretName, map[string][]byte{"password": saslPassword})
 
@@ -113,16 +102,16 @@ func TestInt_KafkaScaling(t *testing.T) {
 		},
 		Run: fn.RunSpec{
 			Kafka: &fn.KafkaConfig{
-				Brokers:          kafkaBootstrap,
-				Topic:            "test-topic",
+				Brokers:          strimzi.Bootstrap,
+				Topic:            strimzi.Topic,
 				ConsumerGroup:    name + "-group",
-				SecurityProtocol: "SASL_SSL",
+				SecurityProtocol: strimzi.SecurityProtocol,
 				TLS: &fn.KafkaTLS{
 					CACert: "/etc/kafka/ca/ca.crt",
 				},
 				SASL: &fn.KafkaSASL{
-					Mechanism: "SCRAM-SHA-512",
-					User:      "test-kafka-user",
+					Mechanism: strimzi.SASLMechanism,
+					User:      strimzi.User,
 					Password:  "{{ secret:" + userSecretName + ":password }}",
 				},
 			},
@@ -242,23 +231,6 @@ func createSecretForTest(t *testing.T, ctx context.Context, cliSet *kubernetes.C
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-// readClusterSecretKey reads a single key from a secret the Strimzi operator
-// publishes in the kafka namespace. A missing secret means the Kafka broker was
-// not provisioned (hack/cluster.sh with FUNC_CLUSTER_KAFKA=true), which is a
-// setup error for this test rather than a product failure.
-func readClusterSecretKey(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset, ns, name, key string) []byte {
-	t.Helper()
-	s, err := cliSet.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("reading secret %s/%s (is Kafka installed? set FUNC_CLUSTER_KAFKA=true): %v", ns, name, err)
-	}
-	v, ok := s.Data[key]
-	if !ok {
-		t.Fatalf("secret %s/%s has no key %q", ns, name, key)
-	}
-	return v
 }
 
 func ptrTo[T any](v T) *T {

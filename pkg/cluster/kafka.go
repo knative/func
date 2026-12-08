@@ -14,7 +14,8 @@ var strimziReleaseBaseURL = "https://github.com/strimzi/strimzi-kafka-operator/r
 
 // kafkaManifest is a single-node KRaft broker with a TLS + SCRAM-SHA-512
 // listener on 9093, a test topic and a test user. Mirrors kafka() in
-// hack/cluster.sh: keep the two in sync.
+// hack/cluster.sh: keep the two in sync, and the names in sync with the
+// constants of pkg/testing/strimzi, which the Kafka tests use.
 //
 // No authorizer is configured, so an authenticated user may read any
 // topic/group. The broker requests memory but no CPU, so it fits on the

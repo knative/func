@@ -23,6 +23,7 @@ import (
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
 	testingk8s "knative.dev/func/pkg/testing/k8s"
+	"knative.dev/func/pkg/testing/strimzi"
 )
 
 // TestInt_KafkaPythonDelivery proves the language-agnostic claim for Python: a
@@ -76,11 +77,12 @@ func TestInt_KafkaPythonDelivery(t *testing.T) {
 	// Copy the broker CA cert and the user's SASL password from the operator-
 	// managed secrets in the kafka namespace into the per-test namespace so the
 	// injected sidecar can authenticate against the real broker (SCRAM over TLS).
-	caCert := readClusterSecretKey(t, ctx, cliSet, kafkaNamespace, kafkaCASecretName, "ca.crt")
+	broker := strimzi.NewBroker(t, ctx)
+	caCert := broker.SecretKey(t, ctx, strimzi.CASecret, "ca.crt")
 	caSecretName := name + "-ca"
 	createSecretForTest(t, ctx, cliSet, ns, caSecretName, map[string][]byte{"ca.crt": caCert})
 
-	saslPassword := readClusterSecretKey(t, ctx, cliSet, kafkaNamespace, kafkaUserSecretName, "password")
+	saslPassword := broker.SecretKey(t, ctx, strimzi.User, "password")
 	userSecretName := name + "-user"
 	createSecretForTest(t, ctx, cliSet, ns, userSecretName, map[string][]byte{"password": saslPassword})
 
@@ -126,16 +128,16 @@ func TestInt_KafkaPythonDelivery(t *testing.T) {
 		},
 	}
 	f.Run.Kafka = &fn.KafkaConfig{
-		Brokers:          kafkaBootstrap,
-		Topic:            "test-topic",
+		Brokers:          strimzi.Bootstrap,
+		Topic:            strimzi.Topic,
 		ConsumerGroup:    group,
-		SecurityProtocol: "SASL_SSL",
+		SecurityProtocol: strimzi.SecurityProtocol,
 		TLS: &fn.KafkaTLS{
 			CACert: "/etc/kafka/ca/ca.crt",
 		},
 		SASL: &fn.KafkaSASL{
-			Mechanism: "SCRAM-SHA-512",
-			User:      "test-kafka-user",
+			Mechanism: strimzi.SASLMechanism,
+			User:      strimzi.User,
 			Password:  "{{ secret:" + userSecretName + ":password }}",
 		},
 	}
@@ -172,8 +174,7 @@ func TestInt_KafkaPythonDelivery(t *testing.T) {
 	// probe passes, which requires the consumer to have joined the group and been
 	// assigned partitions. So by now the consumer is live and -- because it reads
 	// from the newest offset -- a record produced now will be seen.
-	strimziImg := strimziKafkaImage(t, ctx, cliSet)
-	produceRecord(t, ctx, cliSet, strimziImg, "payload-"+token)
+	broker.Produce(t, ctx, "payload-"+token)
 
 	// Assert the Python function received our specific record: the instrumented
 	// handler echoes the payload, so the unique token appears in its logs only if
@@ -182,7 +183,7 @@ func TestInt_KafkaPythonDelivery(t *testing.T) {
 
 	// Assert the consumer group drains to lag 0 (offset committed => 2xx
 	// delivery confirmed).
-	waitForZeroLag(t, ctx, cliSet, strimziImg, group)
+	waitForZeroLag(t, ctx, broker, group)
 }
 
 // installHandlerFixture overwrites the scaffolded Python handler with the
@@ -249,68 +250,12 @@ func runFuncErr(ctx context.Context, bin, dir string, extraEnv []string, args ..
 	return nil
 }
 
-// strimziKafkaImage returns the image the running broker uses, so the client
-// tool pods below run the exact same Kafka version as the broker.
-func strimziKafkaImage(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset) string {
-	t.Helper()
-	pods, err := cliSet.CoreV1().Pods(kafkaNamespace).List(ctx, metav1.ListOptions{
-		LabelSelector: "strimzi.io/cluster=" + kafkaClusterName + ",strimzi.io/broker-role=true",
-	})
-	if err != nil || len(pods.Items) == 0 {
-		// Fall back to the generic kafka-pool label if the role label is absent.
-		pods, err = cliSet.CoreV1().Pods(kafkaNamespace).List(ctx, metav1.ListOptions{
-			LabelSelector: "strimzi.io/cluster=" + kafkaClusterName + ",strimzi.io/kind=Kafka",
-		})
-	}
-	if err != nil {
-		t.Fatalf("listing broker pods: %v", err)
-	}
-	if len(pods.Items) == 0 {
-		t.Fatal("no Strimzi broker pod found (is Kafka installed? FUNC_CLUSTER_KAFKA=true)")
-	}
-	for _, c := range pods.Items[0].Spec.Containers {
-		if c.Name == "kafka" {
-			return c.Image
-		}
-	}
-	// Single-container broker pod: use the first container's image.
-	return pods.Items[0].Spec.Containers[0].Image
-}
-
-// clientPropsScript emits the shell that writes an SASL_SSL client.properties to
-// /tmp/client.properties, authenticating as test-kafka-user with the password in
-// $PASSWORD and trusting the broker CA mounted (PEM) at /opt/ca/ca.crt.
-const clientPropsScript = `cat > /tmp/client.properties <<EOF
-security.protocol=SASL_SSL
-sasl.mechanism=SCRAM-SHA-512
-sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required username="test-kafka-user" password="$PASSWORD";
-ssl.truststore.type=PEM
-ssl.truststore.location=/opt/ca/ca.crt
-EOF
-`
-
-// produceRecord produces a single record to test-topic over SASL_SSL by running
-// a short-lived pod with the broker's own Kafka image.
-func produceRecord(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset, image, message string) {
-	t.Helper()
-	script := clientPropsScript +
-		fmt.Sprintf("echo %q | /opt/kafka/bin/kafka-console-producer.sh "+
-			"--bootstrap-server %s --topic test-topic "+
-			"--producer.config /tmp/client.properties\n", message, kafkaBootstrap)
-	out := runKafkaToolPod(t, ctx, cliSet, "kprod-"+rand.String(5), image, script)
-	t.Logf("producer output:\n%s", out)
-}
-
 // waitForZeroLag polls the consumer group until every partition reports lag 0.
-func waitForZeroLag(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset, image, group string) {
+func waitForZeroLag(t *testing.T, ctx context.Context, broker *strimzi.Broker, group string) {
 	t.Helper()
-	script := clientPropsScript +
-		fmt.Sprintf("/opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server %s "+
-			"--command-config /tmp/client.properties --describe --group %s\n", kafkaBootstrap, group)
-
 	var last string
 	err := wait.PollUntilContextTimeout(ctx, time.Second*5, time.Minute*3, true, func(ctx context.Context) (bool, error) {
-		last = runKafkaToolPod(t, ctx, cliSet, "klag-"+rand.String(5), image, script)
+		last = broker.DescribeGroup(t, ctx, group)
 		return consumerGroupDrained(last), nil
 	})
 	if err != nil {
@@ -319,14 +264,15 @@ func waitForZeroLag(t *testing.T, ctx context.Context, cliSet *kubernetes.Client
 }
 
 // consumerGroupDrained reports whether the kafka-consumer-groups --describe
-// output shows a row for test-topic with a committed offset and lag 0. A missing
-// or "-" lag (no committed offset yet, or rebalancing) is treated as not-drained.
+// output shows a row for strimzi.Topic with a committed offset and lag 0. A
+// missing or "-" lag (no committed offset yet, or rebalancing) is treated as
+// not-drained.
 func consumerGroupDrained(describe string) bool {
 	sawTopicRow := false
 	for _, line := range strings.Split(describe, "\n") {
 		fields := strings.Fields(line)
 		// Columns: GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG ...
-		if len(fields) < 6 || fields[1] != "test-topic" {
+		if len(fields) < 6 || fields[1] != strimzi.Topic {
 			continue
 		}
 		sawTopicRow = true
@@ -335,72 +281,6 @@ func consumerGroupDrained(describe string) bool {
 		}
 	}
 	return sawTopicRow
-}
-
-// runKafkaToolPod runs script in a one-shot pod using the given Kafka image, with
-// the broker CA mounted at /opt/ca and the SASL password in $PASSWORD, waits for
-// it to finish, returns its logs, and deletes it.
-func runKafkaToolPod(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset, podName, image, script string) string {
-	t.Helper()
-	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: kafkaNamespace},
-		Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyNever,
-			Containers: []corev1.Container{{
-				Name:    "kafka",
-				Image:   image,
-				Command: []string{"sh", "-c", script},
-				Env: []corev1.EnvVar{{
-					Name: "PASSWORD",
-					ValueFrom: &corev1.EnvVarSource{
-						SecretKeyRef: &corev1.SecretKeySelector{
-							LocalObjectReference: corev1.LocalObjectReference{Name: kafkaUserSecretName},
-							Key:                  "password",
-						},
-					},
-				}},
-				VolumeMounts: []corev1.VolumeMount{{
-					Name:      "ca",
-					MountPath: "/opt/ca",
-					ReadOnly:  true,
-				}},
-			}},
-			Volumes: []corev1.Volume{{
-				Name: "ca",
-				VolumeSource: corev1.VolumeSource{
-					Secret: &corev1.SecretVolumeSource{SecretName: kafkaCASecretName},
-				},
-			}},
-		},
-	}
-	if _, err := cliSet.CoreV1().Pods(kafkaNamespace).Create(ctx, pod, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("creating tool pod %s: %v", podName, err)
-	}
-	defer func() {
-		_ = cliSet.CoreV1().Pods(kafkaNamespace).Delete(context.Background(), podName, metav1.DeleteOptions{})
-	}()
-
-	var phase corev1.PodPhase
-	err := wait.PollUntilContextTimeout(ctx, time.Second*2, time.Minute*2, true, func(ctx context.Context) (bool, error) {
-		p, err := cliSet.CoreV1().Pods(kafkaNamespace).Get(ctx, podName, metav1.GetOptions{})
-		if err != nil {
-			return false, err
-		}
-		phase = p.Status.Phase
-		return phase == corev1.PodSucceeded || phase == corev1.PodFailed, nil
-	})
-	logs := podLogs(ctx, cliSet, kafkaNamespace, podName, "")
-	if err != nil {
-		t.Fatalf("tool pod %s did not complete: %v\n%s", podName, err, logs)
-	}
-	// Treat a failed pod as a test failure, surfacing its logs immediately.
-	// Otherwise a failed producer or consumer-group command would return here
-	// as if it succeeded, only to resurface minutes later as a misleading
-	// delivery timeout or a false "did not drain to lag 0".
-	if phase != corev1.PodSucceeded {
-		t.Fatalf("tool pod %s failed (phase %s):\n%s", podName, phase, logs)
-	}
-	return logs
 }
 
 // waitForFunctionLog polls the function's user-container logs until substr

@@ -430,6 +430,72 @@ jobs:
           path: ./cluster_log.txt
           retention-days: 7
 
+  # ----------------------
+  # E2E KAFKA DEPLOY TESTS
+  # ----------------------
+  # A deployed function receiving the records of a Kafka topic through the
+  # Kafka runtime sidecar. It needs the same slim cluster as the Kafka
+  # integration tests (only KEDA, a Kafka broker and the registry) but, like
+  # every test job here, allocates its own: it then runs alongside that job
+  # rather than after it, and reports its own check and e2e coverage. Without
+  # Knative Serving there is no ingress to the registry, so functions are
+  # pushed through its host port.
+  test-e2e-kafka-deploy:
+    name: E2E - Kafka func deploy
+    needs: precheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FUNC_CLUSTER_RETRIES: 5
+      FUNC_CLUSTER_KAFKA: "true"
+      FUNC_CLUSTER_KEDA: "true"
+      FUNC_CLUSTER_SERVING: "false"
+      FUNC_CLUSTER_EVENTING: "false"
+      FUNC_CLUSTER_DAPR: "false"
+      FUNC_CLUSTER_TEKTON: "false"
+      FUNC_CLUSTER_FUNC_OPERATOR: "false"
+      FUNC_E2E_CLEAN: false # cluster only used once
+      FUNC_E2E_VERBOSE: true
+      FUNC_E2E_REGISTRY: localhost:5001/func
+    steps:
+      - uses: actions/checkout@v5
+      - uses: knative/actions/setup-go@main
+      - uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_swap: true
+          rm_cmd: "rmz" # Faster than rm
+
+      - name: Install Binaries
+        run: ./hack/binaries.sh
+      - name: Raise inotify Limits
+        # Kind's nodes and pods share the host's inotify limits (actions/runner-images#15108).
+        run: sudo sysctl -w fs.inotify.max_user_instances=1280 fs.inotify.max_user_watches=655360
+      - name: Allocate Cluster
+        run: ./hack/cluster.sh
+
+      - name: Run Kafka func deploy E2E Tests
+        run: make test-e2e-kafka-deploy
+
+      - uses: ./.github/actions/codecov
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: e2e
+
+      # Preserve Cluster Logs
+      - name: Dump Cluster Logs
+        if: always()
+        run: ./hack/dump-logs.sh cluster_log.txt
+      - name: Archive Cluster Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cluster-logs-e2e-kafka-deploy
+          path: ./cluster_log.txt
+          retention-days: 7
+
   # ----------------
   # E2E PODMAN TESTS
   # ----------------
@@ -647,6 +713,7 @@ jobs:
       - test-templates
       - test-e2e
       - test-e2e-expose
+      - test-e2e-kafka-deploy
       - test-e2e-podman
       - test-e2e-runtimes
       - test-e2e-config-ci

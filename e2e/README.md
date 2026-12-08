@@ -19,7 +19,7 @@ acceptance criteria for pull requests.
 ## Overview
 
 Tests themselves are separated into categories: Core, Metadata,
-Remote, Podman, Matrix, and Config CI.
+Remote, Kafka deploy, Podman, Matrix, and Config CI.
 
 Core tests include checking the basic CRUDL operations; Create, Read, Update,
 Delete and List. Creation is implemented as `func init`, running the function
@@ -36,6 +36,22 @@ labels, volumes, secrets and event subscriptions.
 
 Remote tests confirm features related to building and deploying remotely
 via in-cluster builds, etc.
+
+Kafka deploy tests confirm that a function deployed with `run.kafka` and the
+`keda` deployer receives the records of its topic. What they cover, and what
+they leave to the Kafka integration tests in `pkg/keda`, is described in
+`e2e_kafka_deploy_test.go`. They need a cluster with KEDA and the Kafka broker
+which `cluster.sh` installs with `FUNC_CLUSTER_KAFKA=true`, and run with
+`make test-e2e-kafka-deploy`. CI runs them on a cluster without Knative
+Serving, which has no ingress to the registry, so functions are pushed through
+its host port:
+
+```bash
+FUNC_CLUSTER_KAFKA=true FUNC_CLUSTER_SERVING=false FUNC_CLUSTER_EVENTING=false \
+  FUNC_CLUSTER_DAPR=false FUNC_CLUSTER_TEKTON=false FUNC_CLUSTER_FUNC_OPERATOR=false \
+  ./hack/cluster.sh
+FUNC_E2E_REGISTRY=localhost:5001/func make test-e2e-kafka-deploy
+```
 
 Podman tests ensure that the Podman container engine is also supported. Note
 that these tests require that 'podman' and 'ssh' are available in your path.
@@ -189,6 +205,11 @@ tests. This is required when `FUNC_E2E_PODMAN` is enabled. Example:
 generated GitHub Actions workflows using `act`. Requires `act` to be
 installed (via `hack/binaries.sh`). Defaults to "false".
 
+`FUNC_E2E_KAFKA_DEPLOY`: enables Kafka deploy tests, which deploy a function
+subscribed to the Kafka broker installed by `cluster.sh` with
+`FUNC_CLUSTER_KAFKA=true`. Requires KEDA and that broker on the cluster.
+Set by `make test-e2e-kafka-deploy`. Defaults to "false".
+
 `FUNC_CLUSTER_RETRIES`: controls the number of retry attempts for cluster
 allocation. Defaults to "1" (no retries). Set to a higher value (e.g., "2")
 for environments with flaky cluster setup. Used by the cluster.sh script.
@@ -228,6 +249,7 @@ then `go test -tags e2e -run TestCore ./e2e`. Subsets include:
 - TestRemote
 - TestMatrix
 - TestConfigCI
+- TestKafkaDeploy
 
 ## Cleanup
 
