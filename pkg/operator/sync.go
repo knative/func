@@ -98,24 +98,12 @@ func syncFunctionCR(ctx context.Context, cl ctrlclient.Client, disc discovery.Di
 		return nil
 	}
 
-	// Build desired spec
 	var registrySecretRef *v1.LocalObjectReference
 	if cfg.RegistrySecret != nil {
 		if err := ensureSecret(ctx, *cfg.RegistrySecret, cfg.Namespace); err != nil {
 			return fmt.Errorf("creating registry secret: %w", err)
 		}
 		registrySecretRef = &v1.LocalObjectReference{Name: cfg.RegistrySecret.Name}
-	}
-
-	desiredSpec := v1alpha1.FunctionSpec{
-		Repository: v1alpha1.FunctionSpecRepository{
-			URL:      cfg.RepoURL,
-			Revision: cfg.RepoRevision,
-			Dir:      cfg.RepoDir,
-		},
-	}
-	if registrySecretRef != nil {
-		desiredSpec.Registry.AuthSecretRef = registrySecretRef
 	}
 
 	// Look up existing CR
@@ -125,7 +113,9 @@ func syncFunctionCR(ctx context.Context, cl ctrlclient.Client, disc discovery.Di
 	}
 
 	if existing != nil {
-		existing.Spec = desiredSpec
+		// Update only the fields func owns so user/operator-managed fields
+		// (e.g. repository.authSecretRef, autoUpdateMiddleware) are preserved.
+		applyOwnedSpec(&existing.Spec, cfg, registrySecretRef)
 		if existing.Annotations == nil {
 			existing.Annotations = map[string]string{}
 		}
@@ -137,6 +127,9 @@ func syncFunctionCR(ctx context.Context, cl ctrlclient.Client, disc discovery.Di
 		return nil
 	}
 
+	var spec v1alpha1.FunctionSpec
+	applyOwnedSpec(&spec, cfg, registrySecretRef)
+
 	fn := &v1alpha1.Function{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      cfg.FunctionName,
@@ -145,13 +138,26 @@ func syncFunctionCR(ctx context.Context, cl ctrlclient.Client, disc discovery.Di
 				"functions.knative.dev/last-deployed": time.Now().UTC().Format(time.RFC3339),
 			},
 		},
-		Spec: desiredSpec,
+		Spec: spec,
 	}
 	if err := cl.Create(ctx, fn); err != nil {
 		return fmt.Errorf("creating Function CR: %w", err)
 	}
 	fmt.Fprintf(os.Stderr, "Function CR %q created in namespace %q\n", cfg.FunctionName, cfg.Namespace)
 	return nil
+}
+
+// applyOwnedSpec writes only the FunctionSpec fields owned by func so that
+// fields managed outside func (such as repository.authSecretRef,
+// autoUpdateMiddleware, and an existing registry.authSecretRef when no
+// login secret is provided) are preserved on update.
+func applyOwnedSpec(spec *v1alpha1.FunctionSpec, cfg SyncConfig, registrySecretRef *v1.LocalObjectReference) {
+	spec.Repository.URL = cfg.RepoURL
+	spec.Repository.Revision = cfg.RepoRevision
+	spec.Repository.Dir = cfg.RepoDir
+	if registrySecretRef != nil {
+		spec.Registry.AuthSecretRef = registrySecretRef
+	}
 }
 
 // removeFunctionCR deletes the CR that syncFunctionCR would update for the
