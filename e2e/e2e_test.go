@@ -192,6 +192,13 @@ var (
 	// Can be set with FUNC_E2E_REGISTRY
 	Registry string
 
+	// RegistryInsecure makes func skip TLS verification with Registry, for a
+	// registry whose certificate the machine running the tests does not
+	// trust. Defaults to true for registry.localtest.me, which serves plain
+	// HTTP.
+	// Can be set with FUNC_E2E_REGISTRY_INSECURE
+	RegistryInsecure bool
+
 	// ClusterRegistry is the cluster-internal container registry to use
 	// for in-cluster (remote) builds with Tekton. This is the registry
 	// accessible from within the cluster.
@@ -276,6 +283,7 @@ func init() {
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_PLUGIN=%v\n", os.Getenv("FUNC_E2E_PLUGIN"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_PODMAN_HOST=%v\n", os.Getenv("FUNC_E2E_PODMAN_HOST"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_REGISTRY=%v\n", os.Getenv("FUNC_E2E_REGISTRY"))
+	fmt.Fprintf(os.Stderr, "  FUNC_E2E_REGISTRY_INSECURE=%v\n", os.Getenv("FUNC_E2E_REGISTRY_INSECURE"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_PODMAN=%v\n", os.Getenv("FUNC_E2E_PODMAN"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_CONFIG_CI=%v\n", os.Getenv("FUNC_E2E_CONFIG_CI"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_TOOLS=%v\n", os.Getenv("FUNC_E2E_TOOLS"))
@@ -307,6 +315,7 @@ func init() {
 	fmt.Fprintf(os.Stderr, "  Plugin=%v\n", Plugin)
 	fmt.Fprintf(os.Stderr, "  PodmanHost=%v\n", PodmanHost)
 	fmt.Fprintf(os.Stderr, "  Registry=%v\n", Registry)
+	fmt.Fprintf(os.Stderr, "  RegistryInsecure=%v\n", RegistryInsecure)
 	fmt.Fprintf(os.Stderr, "  ClusterRegistry=%v\n", ClusterRegistry)
 	fmt.Fprintf(os.Stderr, "  Podman=%v\n", Podman)
 	fmt.Fprintf(os.Stderr, "  Tools=%v\n", Tools)
@@ -405,6 +414,10 @@ func readEnvs() {
 	// registry.  Example:  docker.io/alice.  Default is the local registry.
 	Registry, _ = getEnv("FUNC_E2E_REGISTRY", "E2E_REGISTRY_URL", DefaultRegistry)
 
+	// RegistryInsecure - skip TLS verification with Registry. The default
+	// local registry serves plain HTTP, so there it defaults to true.
+	RegistryInsecure = getEnvBool("FUNC_E2E_REGISTRY_INSECURE", "", strings.Contains(Registry, "registry.localtest.me"))
+
 	// ClusterRegistry - the cluster-internal registry URL for in-cluster builds
 	ClusterRegistry, _ = getEnv("FUNC_E2E_CLUSTER_REGISTRY", "", DefaultClusterRegistry)
 
@@ -502,9 +515,9 @@ func setupEnv(t *testing.T) {
 		os.Setenv("FUNC_NAMESPACE", Namespace)
 	}
 
-	// When using the default registry (registry.localtest.me), mark it as
-	// insecure since it serves plain HTTP.
-	if strings.Contains(Registry, "registry.localtest.me") {
+	// The environment was cleared above, so a FUNC_REGISTRY_INSECURE set by
+	// the caller never reaches func: FUNC_E2E_REGISTRY_INSECURE carries it.
+	if RegistryInsecure {
 		os.Setenv("FUNC_REGISTRY_INSECURE", "true")
 	}
 
