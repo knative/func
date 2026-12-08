@@ -3482,6 +3482,120 @@ func TestDeploy_ExposeRouteUnreachableClusterIsNotAPlatformClaim(t *testing.T) {
 	}
 }
 
+// stubClusterPrecheck replaces the cluster precheck for the test with one
+// which records what it was asked about and returns err.
+func stubClusterPrecheck(t *testing.T, err error) (asked *fn.Function, deployer *string) {
+	t.Helper()
+	asked, deployer = &fn.Function{}, new(string)
+	restore := clusterPrecheck
+	t.Cleanup(func() { clusterPrecheck = restore })
+	clusterPrecheck = func(_ context.Context, f fn.Function, d string) error {
+		*asked, *deployer = f, d
+		return err
+	}
+	return
+}
+
+// TestDeploy_ClusterPrecheck ensures the deploy asks the cluster precheck
+// about the function as configured and the deployer resolved for it, and that
+// a failed precheck stops the deploy before anything is built, pushed or
+// deployed, while a passed one lets it go on.
+func TestDeploy_ClusterPrecheck(t *testing.T) {
+	missing := errors.New("Knative Serving is not installed on the cluster")
+	tests := []struct {
+		name         string
+		args         []string
+		precheckErr  error
+		wantDeployer string
+	}{
+		{name: "default deployer", precheckErr: missing, wantDeployer: "knative"},
+		{name: "raw", args: []string{"--deployer", "raw"}, precheckErr: missing, wantDeployer: "raw"},
+		{name: "keda", args: []string{"--deployer", "keda"}, precheckErr: missing, wantDeployer: "keda"},
+		{name: "passed", wantDeployer: "knative"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			f, err := fn.New().Init(fn.Function{Runtime: "go", Root: root, Registry: TestRegistry})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Deploy.Subscriptions = []fn.KnativeSubscription{{Source: "my-broker"}}
+			if err := f.Write(); err != nil {
+				t.Fatal(err)
+			}
+			asked, deployer := stubClusterPrecheck(t, tt.precheckErr)
+
+			var (
+				builder = mock.NewBuilder()
+				pusher  = mock.NewPusher()
+				d       = mock.NewDeployer()
+			)
+			cmd := NewDeployCmd(NewTestClient(
+				fn.WithBuilder(builder),
+				fn.WithPusher(pusher),
+				fn.WithDeployer(d),
+				fn.WithRegistry(TestRegistry),
+			))
+			cmd.SetArgs(append([]string{"--namespace", "my-ns"}, tt.args...))
+			err = cmd.Execute()
+
+			if *deployer != tt.wantDeployer {
+				t.Errorf("expected the precheck for deployer %q, got %q", tt.wantDeployer, *deployer)
+			}
+			if asked.Namespace != "my-ns" || len(asked.Deploy.Subscriptions) != 1 {
+				t.Errorf("expected the precheck for the configured function, got namespace %q, subscriptions %v",
+					asked.Namespace, asked.Deploy.Subscriptions)
+			}
+			if tt.precheckErr == nil {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !d.DeployInvoked {
+					t.Error("expected a passed precheck to let the deploy go on")
+				}
+				return
+			}
+			if !errors.Is(err, tt.precheckErr) {
+				t.Fatalf("expected the precheck error, got: %v", err)
+			}
+			if builder.BuildInvoked || pusher.PushInvoked || d.DeployInvoked {
+				t.Errorf("expected nothing built, pushed or deployed after a failed precheck: built %v, pushed %v, deployed %v",
+					builder.BuildInvoked, pusher.PushInvoked, d.DeployInvoked)
+			}
+		})
+	}
+}
+
+// TestDeploy_ClusterPrecheckRemote ensures a remote deploy of a git repository
+// is prechecked for the function committed there, and that a failed precheck
+// stops it before the pipeline runs.
+func TestDeploy_ClusterPrecheckRemote(t *testing.T) {
+	_ = FromTempDirectory(t)
+	url, _ := ServeGitRepository(t, map[string]map[string]string{
+		"main": {"func.yaml": funcYAML("remote-fn", "deployer: keda\n")},
+	})
+	missing := errors.New("KEDA is not installed on the cluster")
+	asked, deployer := stubClusterPrecheck(t, missing)
+
+	pipeliner := mock.NewPipelinesProvider()
+	cmd := NewDeployCmd(NewTestClient(
+		fn.WithPipelinesProvider(pipeliner),
+		fn.WithRegistry(TestRegistry),
+	))
+	cmd.SetArgs([]string{"--remote", "--source=" + url})
+
+	if err := cmd.Execute(); !errors.Is(err, missing) {
+		t.Fatalf("expected the precheck error, got: %v", err)
+	}
+	if asked.Name != "remote-fn" || *deployer != "keda" {
+		t.Errorf("expected the precheck for remote-fn on keda, got %q on %q", asked.Name, *deployer)
+	}
+	if pipeliner.RunInvoked {
+		t.Error("expected the pipeline not to run after a failed precheck")
+	}
+}
+
 // TestDeploy_CredentialsValidation ensures that registry credential flags are validated.
 func TestDeploy_CredentialsValidation(t *testing.T) {
 	testCredentialsValidation(NewDeployCmd, t)
