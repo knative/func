@@ -383,6 +383,13 @@ test-e2e-expose: func-instrumented-bin ## Run external exposure E2E tests (--exp
 	go test -tags e2e -timeout 30m ./e2e -v -run TestExpose_
 	go tool covdata textfmt -i=$${FUNC_E2E_GOCOVERDIR:-.coverage} -o coverage.txt
 
+.PHONY: test-e2e-eventing
+test-e2e-eventing: func-instrumented-bin ## Run eventing E2E tests (needs a cluster with KEDA + a Kafka broker)
+	# Runtime and other options can be configured using the FUNC_E2E_* environment variables. see e2e_test.go
+	# On a cluster without Knative Serving, push through the registry's host port: FUNC_E2E_REGISTRY=localhost:5001/func
+	FUNC_E2E_EVENTING=true go test -tags e2e -timeout 30m ./e2e -v -run TestEventing_
+	go tool covdata textfmt -i=$${FUNC_E2E_GOCOVERDIR:-.coverage} -o coverage.txt
+
 .PHONY: test-e2e-config-ci
 test-e2e-config-ci: func-instrumented-bin ## CI tests for generated GitHub Workflows
 	# Runtime and other options can be configured using the FUNC_E2E_* environment variables. see e2e_test.go

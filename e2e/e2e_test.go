@@ -215,6 +215,11 @@ var (
 	// Set with FUNC_E2E_CONFIG_CI
 	ConfigCI bool = false
 
+	// Eventing enables Eventing tests which need a Kafka broker and KEDA on
+	// the cluster, as installed by hack/cluster.sh with FUNC_CLUSTER_KAFKA=true.
+	// Set with FUNC_E2E_EVENTING
+	Eventing bool = false
+
 	// Verbose mode for all command runs.
 	// Set with FUNC_E2E_VERBOSE
 	Verbose bool
@@ -286,6 +291,7 @@ func init() {
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_REGISTRY_INSECURE=%v\n", os.Getenv("FUNC_E2E_REGISTRY_INSECURE"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_PODMAN=%v\n", os.Getenv("FUNC_E2E_PODMAN"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_CONFIG_CI=%v\n", os.Getenv("FUNC_E2E_CONFIG_CI"))
+	fmt.Fprintf(os.Stderr, "  FUNC_E2E_EVENTING=%v\n", os.Getenv("FUNC_E2E_EVENTING"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_TOOLS=%v\n", os.Getenv("FUNC_E2E_TOOLS"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_TESTDATA=%v\n", os.Getenv("FUNC_E2E_TESTDATA"))
 	fmt.Fprintf(os.Stderr, "  FUNC_E2E_VERBOSE=%v\n", os.Getenv("FUNC_E2E_VERBOSE"))
@@ -305,6 +311,7 @@ func init() {
 	fmt.Fprintf(os.Stderr, "  Clean=%v\n", Clean)
 	fmt.Fprintf(os.Stderr, "  CleanImages=%v\n", CleanImages)
 	fmt.Fprintf(os.Stderr, "  DockerHost=%v\n", DockerHost)
+	fmt.Fprintf(os.Stderr, "  Eventing=%v\n", Eventing)
 	fmt.Fprintf(os.Stderr, "  Gocoverdir=%v\n", Gocoverdir)
 	fmt.Fprintf(os.Stderr, "  Kubeconfig=%v\n", Kubeconfig)
 	fmt.Fprintf(os.Stderr, "  Matrix=%v\n", Matrix)
@@ -398,6 +405,9 @@ func readEnvs() {
 
 	// ConfigCI - optionally enable Config CI tests
 	ConfigCI = getEnvBool("FUNC_E2E_CONFIG_CI", "", false)
+
+	// Eventing - optionally enable Eventing tests
+	Eventing = getEnvBool("FUNC_E2E_EVENTING", "", false)
 
 	// PodmanHost - the DOCKER_HOST to use specifically during Podman tests
 	// If FUNC_E2E_PODMAN is enabled but FUNC_E2E_PODMAN_HOST is not set,

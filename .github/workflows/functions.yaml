@@ -398,6 +398,70 @@ jobs:
           path: ./cluster_log.txt
           retention-days: 7
 
+  # ------------------
+  # E2E EVENTING TESTS
+  # ------------------
+  # A deployed function receiving events from Kafka through the Kafka runtime
+  # sidecar. Like the Kafka integration tests, it runs on a slim cluster with
+  # only KEDA, a Kafka broker and the registry. Without Knative Serving there
+  # is no ingress to the registry, so functions are pushed through its host
+  # port.
+  test-e2e-eventing:
+    name: E2E - Eventing
+    needs: precheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      FUNC_CLUSTER_RETRIES: 5
+      FUNC_CLUSTER_KAFKA: "true"
+      FUNC_CLUSTER_KEDA: "true"
+      FUNC_CLUSTER_SERVING: "false"
+      FUNC_CLUSTER_EVENTING: "false"
+      FUNC_CLUSTER_DAPR: "false"
+      FUNC_CLUSTER_TEKTON: "false"
+      FUNC_CLUSTER_FUNC_OPERATOR: "false"
+      FUNC_E2E_CLEAN: false # cluster only used once
+      FUNC_E2E_VERBOSE: true
+      FUNC_E2E_REGISTRY: localhost:5001/func
+    steps:
+      - uses: actions/checkout@v5
+      - uses: knative/actions/setup-go@main
+      - uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_swap: true
+          rm_cmd: "rmz" # Faster than rm
+
+      - name: Install Binaries
+        run: ./hack/binaries.sh
+      - name: Raise inotify Limits
+        # Kind's nodes and pods share the host's inotify limits (actions/runner-images#15108).
+        run: sudo sysctl -w fs.inotify.max_user_instances=1280 fs.inotify.max_user_watches=655360
+      - name: Allocate Cluster
+        run: ./hack/cluster.sh
+
+      - name: Run Eventing E2E Tests
+        run: make test-e2e-eventing
+
+      - uses: ./.github/actions/codecov
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: e2e
+
+      # Preserve Cluster Logs
+      - name: Dump Cluster Logs
+        if: always()
+        run: ./hack/dump-logs.sh cluster_log.txt
+      - name: Archive Cluster Logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: cluster-logs-e2e-eventing
+          path: ./cluster_log.txt
+          retention-days: 7
+
   # ----------------
   # E2E PODMAN TESTS
   # ----------------
