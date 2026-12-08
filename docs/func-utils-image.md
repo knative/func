@@ -52,15 +52,16 @@ values a binary holds, and `func tkn-tasks` the tasks it renders.
 
 | Var | Make variable | Used by |
 | --- | --- | --- |
-| `GitCloneBundle` | `GIT_CLONE_BUNDLE` | the Tekton bundle that holds the git-clone StepAction, both tasks |
-| `GitInitImage` | `GIT_INIT_IMG` | the git-clone StepAction, passed as its `gitInitImage` param |
+| `GitInitImage` | `GIT_INIT_IMG` | `fetch-src` step, both tasks |
 | `BashImage` | `BASH_IMG` | `prepare` and `results` steps, buildpack task |
 | `BuildahImage` | `BUILDAH_IMG` | `build` step, s2i task |
 
-The StepAction in `GitCloneBundle` must declare a `gitInitImage` param, since
-Tekton fails a step that passes a param its StepAction does not declare. The
-default of `GitInitImage` is the one that StepAction declares: change the two
-together.
+The `fetch-src` step clones the function's repository with
+`/ko-app/git-init` from `GitInitImage`, as the git-clone StepAction of
+[tektoncd-catalog/git-clone](https://github.com/tektoncd-catalog/git-clone)
+does, so an image built for that StepAction fits. The tasks resolve no
+StepAction, bundle or remote task, so a cluster needs none of Tekton's
+resolvers to run them.
 
 `DeployerImage`, `ScaffoldImage` and `S2IImage` in the same file run the
 func-utils steps. They default to `FuncUtilImage`, which `FUNC_UTILS_IMG`

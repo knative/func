@@ -59,12 +59,8 @@ LDFLAGS += -X knative.dev/func/pkg/k8s.TarImage=$(FUNC_UTILS_IMG)
 LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.FuncUtilImage=$(FUNC_UTILS_IMG)
 endif
 
-# Override the bundle and images the Tekton tasks run; the defaults are the
-# vars in pkg/pipelines/tekton/tasks.go.
-GIT_CLONE_BUNDLE ?=
-ifneq ($(GIT_CLONE_BUNDLE),)
-LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.GitCloneBundle=$(GIT_CLONE_BUNDLE)
-endif
+# Override the images the Tekton tasks run; the defaults are the vars in
+# pkg/pipelines/tekton/tasks.go.
 GIT_INIT_IMG ?=
 ifneq ($(GIT_INIT_IMG),)
 LDFLAGS += -X knative.dev/func/pkg/pipelines/tekton.GitInitImage=$(GIT_INIT_IMG)

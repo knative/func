@@ -66,7 +66,6 @@ type Environment struct {
 	DeployerImage        string
 	ScaffoldImage        string
 	S2IImage             string
-	GitCloneBundle       string
 	GitInitImage         string
 	BashImage            string
 	BuildahImage         string
@@ -142,7 +141,6 @@ func runEnvironment(cmd *cobra.Command, newClient ClientFactory, v *Version) (er
 		DeployerImage:        tekton.DeployerImage,
 		ScaffoldImage:        tekton.ScaffoldImage,
 		S2IImage:             tekton.S2IImage,
-		GitCloneBundle:       tekton.GitCloneBundle,
 		GitInitImage:         tekton.GitInitImage,
 		BashImage:            tekton.BashImage,
 		BuildahImage:         tekton.BuildahImage,
