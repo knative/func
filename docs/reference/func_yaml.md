@@ -141,7 +141,7 @@ The type of deployment to use when deploying the function. Possible values are:
 - `raw`: deploys a plain Kubernetes Deployment with a static replica count.
 - `keda`: deploys a plain Kubernetes Deployment scaled by [KEDA](https://keda.sh), based on triggers such as incoming HTTP traffic or Kafka consumer lag. See [`scale.keda`](#scale) below.
 
-With no deployer chosen (in `func.yaml`, with `--deployer` or `FUNC_DEPLOYER`, or in the global config), `func deploy` uses `knative`. A function with [`run.kafka`](#runkafka), which `knative` does not support, uses `keda` instead and, unless it sets [`scale.keda`](#scale), gets a `kafka` trigger so it scales on consumer lag. The deploy writes both to `func.yaml`.
+With no deployer chosen (in `func.yaml`, with `--deployer` or `FUNC_DEPLOYER`, or in the global config), `func deploy` uses `knative`. A function with [`run.kafka`](#runkafka), which `knative` does not support, uses `keda` instead and, unless it sets [`scale.keda`](#scale), gets a `kafka` trigger so it scales on consumer lag. The deploy writes both to `func.yaml`. Every deploy writes the deployer it used, so this applies only to a function with no `deployer` in `func.yaml` yet: one deployed with `knative` before `run.kafka` was added keeps `knative`, which rejects it, so set `deployer: keda` yourself (after `func delete` if it is still deployed). It does not apply to a remote build from a source repository (`--remote` with `build.source.url`, or `--source`) either: the cluster deploys the repository's `func.yaml`.
 
 ```yaml
 deployer: keda

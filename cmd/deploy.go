@@ -276,8 +276,9 @@ EXAMPLES
 
 func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 	var (
-		cfg deployConfig
-		f   fn.Function
+		cfg  deployConfig
+		f    fn.Function
+		note string // the deployer chosen by default, once f is valid
 	)
 
 	// Initialize config first
@@ -316,7 +317,7 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 
 		// A function consuming Kafka deploys with keda unless a deployer
 		// was chosen.
-		cfg, f = defaultKafkaDeployer(cmd, cfg, f)
+		cfg, f, note = defaultKafkaDeployer(cmd, cfg, f)
 
 		// Warn if registry changed but registryInsecure is still true
 		warnRegistryInsecureChange(cmd.OutOrStderr(), cfg.Registry, f)
@@ -333,6 +334,9 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 	}
 	if err = f.Validate(); err != nil {
 		return
+	}
+	if note != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), note)
 	}
 
 	// A Route is an OpenShift-only resource, not compatible with knative deployer.
@@ -1113,20 +1117,23 @@ func flagGiven(cmd *cobra.Command, flag string) bool {
 // run.kafka. Without a scale.keda block of its own the function also gets a
 // kafka trigger, so that it scales on consumer lag: the http trigger keda
 // otherwise defaults to scales on HTTP traffic a consumer never gets, and needs
-// the KEDA HTTP add-on. Both are written to func.yaml with the deploy, and the
-// user is told. A chosen deployer is kept, knative included.
+// the KEDA HTTP add-on. Both are written to func.yaml with the deploy. A chosen
+// deployer is kept, knative included.
+//
+// It returns the note telling the user, to print once the function is known to
+// be valid, or "" when no default was applied.
 //
 // It is not applied when the cluster deploys the func.yaml of the source
 // repository instead of this one (--remote with build.source.url), as the
 // cluster would not see it.
-func defaultKafkaDeployer(cmd *cobra.Command, cfg deployConfig, f fn.Function) (deployConfig, fn.Function) {
+func defaultKafkaDeployer(cmd *cobra.Command, cfg deployConfig, f fn.Function) (deployConfig, fn.Function, string) {
 	if f.Run.Kafka == nil || deployerChosen(cmd, f) || (cfg.Remote && cfg.Source != "") {
-		return cfg, f
+		return cfg, f, ""
 	}
 	cfg.Deployer = deployers.Keda
+	note := fmt.Sprintf("Info: run.kafka is set and no deployer was chosen. Deploying with the %s deployer, which needs KEDA installed on the cluster", deployers.Keda)
 	if f.Scale != nil && f.Scale.KEDA != nil {
-		fmt.Fprintf(cmd.OutOrStdout(), "Info: run.kafka is set and no deployer was chosen. Deploying with the %s deployer.\n", deployers.Keda)
-		return cfg, f
+		return cfg, f, note + "."
 	}
 	scale := fn.ScaleOptions{}
 	if f.Scale != nil {
@@ -1134,8 +1141,7 @@ func defaultKafkaDeployer(cmd *cobra.Command, cfg deployConfig, f fn.Function) (
 	}
 	scale.KEDA = &fn.KEDAScaleOptions{Triggers: []fn.KEDATrigger{{Type: fn.ScalerTypeKafka}}}
 	f.Scale = &scale
-	fmt.Fprintf(cmd.OutOrStdout(), "Info: run.kafka is set and no deployer was chosen. Deploying with the %s deployer, scaled on consumer lag by a kafka trigger added to scale.keda.\n", deployers.Keda)
-	return cfg, f
+	return cfg, f, note + ". It scales the function on consumer lag with a kafka trigger, added to scale.keda."
 }
 
 // deployerChosen reports whether a deployer was chosen for f rather than left

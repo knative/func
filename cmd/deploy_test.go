@@ -3224,7 +3224,10 @@ func TestDeploy_KafkaDefaultDeployer(t *testing.T) {
 		{name: "none chosen: keda with a kafka trigger", want: deployers.Keda, wantScaler: fn.ScalerTypeKafka, wantTriggers: kafkaTrigger, wantNote: true},
 		{name: "none chosen, scale.min and max: kept beside the kafka trigger", scale: minMax(0, 3), want: deployers.Keda, wantScaler: fn.ScalerTypeKafka, wantTriggers: kafkaTrigger, wantNote: true},
 		{name: "none chosen, scale.keda of its own: kept", scale: &fn.ScaleOptions{KEDA: &fn.KEDAScaleOptions{Triggers: httpTrigger}}, want: deployers.Keda, wantScaler: fn.ScalerTypeHTTP, wantTriggers: httpTrigger, wantNote: true},
-		{name: "none chosen, invalid flags: no note before the error", args: []string{"--domain", "not_a_domain"}, wantErr: "domain"},
+		// The note is printed only once the function is known to be valid.
+		{name: "none chosen, invalid --domain: no note", args: []string{"--domain", "not_a_domain"}, wantErr: "domain"},
+		{name: "none chosen, invalid --pvc-size: no note", args: []string{"--pvc-size", "bogus"}, wantErr: "PVC size"},
+		{name: "none chosen, invalid func.yaml: no note", scale: minMax(5, 3), wantErr: "scale.max must be >= scale.min"},
 		{name: "--deployer knative: rejected", args: []string{"--deployer", deployers.Knative}, want: deployers.Knative, wantErr: rejected},
 		{name: "FUNC_DEPLOYER knative: rejected", env: deployers.Knative, want: deployers.Knative, wantErr: rejected},
 		{name: "func.yaml deployer knative: rejected", requested: deployers.Knative, want: deployers.Knative, wantErr: rejected},

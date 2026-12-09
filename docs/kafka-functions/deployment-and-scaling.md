@@ -27,10 +27,12 @@ If you choose no deployer, `func deploy` uses `keda` instead of the usual
 `knative` default and, unless `scale.keda` is set, adds a `kafka` trigger so the
 function scales on consumer lag (see
 [Consumer-lag autoscaling](#consumer-lag-autoscaling)). It says so when it does,
-and writes `deployer: keda` and the trigger to `func.yaml`. This does not apply to
-a remote build from a source repository (`--remote` with `build.source.url`, or
-`--source`): the cluster deploys the repository's `func.yaml`, so choose the
-deployer there.
+and writes `deployer: keda` and the trigger to `func.yaml`. Every deploy writes the
+deployer it used, so a function deployed with `knative` before you added
+`run.kafka` keeps `knative` and is rejected: set `deployer: keda` yourself, after
+`func delete` if it is still deployed. The default also does not apply to a remote
+build from a source repository (`--remote` with `build.source.url`, or `--source`):
+the cluster deploys the repository's `func.yaml`, so choose the deployer there.
 
 Choose the deployer in `func.yaml` (`deployer: keda`), per command
 (`func deploy --deployer keda`, or `FUNC_DEPLOYER=keda`), or in the global config.
