@@ -551,3 +551,19 @@ func TestDelete_InvalidFunctionName(t *testing.T) {
 		})
 	}
 }
+
+// TestDelete_RejectsAdditionalArguments ensures an extra positional argument
+// is rejected before the remover is invoked.
+func TestDelete_RejectsAdditionalArguments(t *testing.T) {
+	remover := mock.NewRemover()
+	cmd := NewDeleteCmd(NewTestClient(fn.WithRemovers(remover)))
+	cmd.SetArgs([]string{"myfunc", "unexpected"})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected an error for an extra argument")
+	}
+	if remover.RemoveInvoked {
+		t.Fatal("delete was attempted despite the extra argument")
+	}
+}

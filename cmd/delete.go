@@ -35,6 +35,7 @@ the local func.yaml is updated to reflect that the function is no longer deploye
 `,
 		SuggestFor:        []string{"remove", "del"},
 		Aliases:           []string{"rm"},
+		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: CompleteFunctionList,
 		PreRunE:           bindEnv("path", "confirm", "all", "namespace", "verbose"),
 		SilenceUsage:      true, // no usage dump on error
