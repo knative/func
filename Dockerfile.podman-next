@@ -1,7 +1,7 @@
 FROM fedora:44
 
 RUN dnf -y copr enable rhcontainerbot/podman-next && \
-    dnf -y install podman socat go make git && \
+    dnf -y install podman socat go make git curl && \
     ln -s /run/podman/podman.sock /var/run/docker.sock
 
 RUN mkdir -p /etc/containers && \
