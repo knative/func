@@ -33,7 +33,7 @@ import (
 // builtin templates locally.
 func TestMatrix_Run(t *testing.T) {
 	forEachPermutation(t, "run", func(t *testing.T, name, runtime, builder, template string) {
-		_ = fromCleanEnv(t, name)
+		root := fromCleanEnv(t, name)
 
 		// Clean up container images and volumes when done
 		t.Cleanup(func() {
@@ -57,6 +57,7 @@ func TestMatrix_Run(t *testing.T) {
 		if err := newCmd(t, init...).Run(); err != nil {
 			t.Fatalf("Failed to create %s function with %s template: %v", runtime, template, err)
 		}
+		disableNpmAudit(t, root, runtime)
 
 		// Run
 		cmd := newCmd(t, run...)
@@ -81,7 +82,7 @@ func TestMatrix_Run(t *testing.T) {
 // builtin templates successfully.
 func TestMatrix_Deploy(t *testing.T) {
 	forEachPermutation(t, "deploy", func(t *testing.T, name, runtime, builder, template string) {
-		_ = fromCleanEnv(t, name)
+		root := fromCleanEnv(t, name)
 
 		// Register cleanup functions (runs in LIFO order - image cleanup will run after cluster cleanup)
 		t.Cleanup(func() {
@@ -97,6 +98,7 @@ func TestMatrix_Deploy(t *testing.T) {
 		if err := newCmd(t, initArgs...).Run(); err != nil {
 			t.Fatalf("Failed to create %s function with %s template: %v", runtime, template, err)
 		}
+		disableNpmAudit(t, root, runtime)
 
 		// Deploy
 		deployArgs := []string{"deploy", "--builder", builder}
@@ -117,7 +119,7 @@ func TestMatrix_Deploy(t *testing.T) {
 // builtin templates remotely.
 func TestMatrix_Remote(t *testing.T) {
 	forEachPermutation(t, "remote", func(t *testing.T, name, runtime, builder, template string) {
-		_ = fromCleanEnv(t, name)
+		root := fromCleanEnv(t, name)
 
 		// Register cleanup functions (runs in LIFO order - image cleanup will
 		// run after cluster cleanup)
@@ -134,6 +136,7 @@ func TestMatrix_Remote(t *testing.T) {
 		if err := newCmd(t, initArgs...).Run(); err != nil {
 			t.Fatalf("Failed to create %s function with %s template: %v", runtime, template, err)
 		}
+		disableNpmAudit(t, root, runtime)
 
 		// Deploy
 		if err := newCmd(t, "deploy", "--builder", builder, "--remote", fmt.Sprintf("--registry=%s", Registry)).Run(); err != nil {

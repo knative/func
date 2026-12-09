@@ -629,6 +629,31 @@ func newCmdOutput(t *testing.T, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// disableNpmAudit turns npm's audit off in the builds of the node or
+// typescript function at root, by adding NPM_CONFIG_AUDIT=false to its build
+// envs. Call it right after func init. Other runtimes are left alone.
+//
+// npm audits after every install, and no test reads the audit's summary. An
+// advisory on a package deep in a large dependency tree can make the audit
+// take a minute per build, as npm then checks every published version of each
+// package that depends on the flagged one. The price: e2e builds skip the
+// audit that users' builds run, so the tests do not show such a slowdown.
+func disableNpmAudit(t *testing.T, root, runtime string) {
+	t.Helper()
+	if runtime != "node" && runtime != "typescript" {
+		return
+	}
+	f, err := fn.NewFunction(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, value := "NPM_CONFIG_AUDIT", "false"
+	f.Build.BuildEnvs = append(f.Build.BuildEnvs, fn.Env{Name: &name, Value: &value})
+	if err := f.Write(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type waitOption func(*waitCfg)
 
 type waitCfg struct {
