@@ -141,6 +141,8 @@ The type of deployment to use when deploying the function. Possible values are:
 - `raw`: deploys a plain Kubernetes Deployment with a static replica count.
 - `keda`: deploys a plain Kubernetes Deployment scaled by [KEDA](https://keda.sh), based on triggers such as incoming HTTP traffic or Kafka consumer lag. See [`scale.keda`](#scale) below.
 
+With no deployer chosen (in `func.yaml`, with `--deployer` or `FUNC_DEPLOYER`, or in the global config), `func deploy` uses `knative`. A function with [`run.kafka`](#runkafka), which `knative` does not support, uses `keda` instead and, unless it sets [`scale.keda`](#scale), gets a `kafka` trigger so it scales on consumer lag. The deploy writes both to `func.yaml`.
+
 ```yaml
 deployer: keda
 ```
@@ -163,7 +165,7 @@ The scaler sub-keys are deployer-aware: `kpa` holds Knative Pod Autoscaler setti
   - `metric`: metric type watched by the autoscaler: `concurrency` (default) or `rps`. See related [Knative docs](https://knative.dev/docs/serving/autoscaling/autoscaling-metrics/).
   - `target`: target value for the metric. Float >= 0.01. When unset, `func` writes no target annotation and the Knative autoscaler applies its own default (the hard `options.resources.limits.concurrency` limit when one is set, otherwise 100). See related [Knative docs](https://knative.dev/docs/serving/autoscaling/concurrency/#soft-limit).
   - `utilization`: target utilization percentage before scaling up. Float 1-100, default is 70. See related [Knative docs](https://knative.dev/docs/serving/autoscaling/concurrency/#target-utilization).
-- `keda`: KEDA-specific scaling config, used only with `deployer: keda`. Optional: when omitted, `deployer: keda` defaults to a single `http` trigger. Provide it to configure kafka lag scaling or to tune the http trigger.
+- `keda`: KEDA-specific scaling config, used only with `deployer: keda`. Optional: when omitted, `deployer: keda` defaults to a single `http` trigger (except for a `run.kafka` function deployed with no deployer chosen, which gets a `kafka` trigger; see [`deployer`](#deployer)). Provide it to configure kafka lag scaling or to tune the http trigger.
   - `pollingInterval`: how often KEDA checks triggers, in seconds. Default is 30. Only applies to `kafka` triggers (a `ScaledObject`, which polls); the `http` trigger's `HTTPScaledObject` has no polling concept — it scales from interceptor-reported metrics instead — so this setting has no effect when only an `http` trigger is configured.
   - `cooldownPeriod`: seconds to wait after the last trigger fires before scaling to min. Default is 300.
   - `triggers`: a list of KEDA triggers. If `scale.keda` is written out, at least one trigger is required; if `scale.keda` is omitted entirely, `deployer: keda` defaults to a single `http` trigger. Each trigger has a `type` of `http` or `kafka`:

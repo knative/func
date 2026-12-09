@@ -14,7 +14,8 @@ Delivery is **at-least-once** — the sidecar commits a record's offset only aft
 your function returns a 2xx. The recommended deployer is `keda`, which adds
 consumer-lag autoscaling (including scale-to-zero); the `raw` deployer also injects
 the sidecar but runs a fixed replica count with no lag scaling. The `knative`
-deployer does not support Kafka functions.
+deployer does not support Kafka functions, so `func deploy` uses `keda` when you
+choose no deployer.
 
 New to this? Start with [Getting started](getting-started.md).
 

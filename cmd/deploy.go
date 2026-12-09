@@ -303,16 +303,6 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 			return NewErrNotInitializedFromPath(f.Root, "deploy")
 		}
 
-		// A function consuming Kafka needs the Kafka runtime sidecar, which
-		// the default (knative) deployer does not inject and so rejects
-		// run.kafka. With no deployer chosen, use keda, which injects the
-		// sidecar and scales on consumer lag. A chosen deployer is kept,
-		// knative included.
-		if f.Run.Kafka != nil && !deployerChosen(cmd, f) {
-			cfg.Deployer = deployers.Keda
-			fmt.Fprintf(cmd.OutOrStdout(), "Info: run.kafka is set and no deployer was chosen. Deploying with the %s deployer.\n", deployers.Keda)
-		}
-
 		// Now that we know function exists, proceed with prompting
 		if cfg, err = cfg.Prompt(); err != nil {
 			if errors.Is(err, fn.ErrRegistryRequired) {
@@ -323,6 +313,10 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 		if err = cfg.Validate(cmd); err != nil {
 			return wrapValidateError(err, "deploy")
 		}
+
+		// A function consuming Kafka deploys with keda unless a deployer
+		// was chosen.
+		cfg, f = defaultKafkaDeployer(cmd, cfg, f)
 
 		// Warn if registry changed but registryInsecure is still true
 		warnRegistryInsecureChange(cmd.OutOrStderr(), cfg.Registry, f)
@@ -1111,6 +1105,37 @@ func gitFunction(cmd *cobra.Command, cfg deployConfig) (f fn.Function, _ deployC
 func flagGiven(cmd *cobra.Command, flag string) bool {
 	env := "FUNC_" + strings.ToUpper(strings.ReplaceAll(flag, "-", "_"))
 	return cmd.Flags().Changed(flag) || os.Getenv(env) != ""
+}
+
+// defaultKafkaDeployer deploys a function consuming Kafka (run.kafka) with the
+// keda deployer when no deployer was chosen. The Kafka runtime sidecar is
+// injected only by the raw and keda deployers, so the knative default rejects
+// run.kafka. Without a scale.keda block of its own the function also gets a
+// kafka trigger, so that it scales on consumer lag: the http trigger keda
+// otherwise defaults to scales on HTTP traffic a consumer never gets, and needs
+// the KEDA HTTP add-on. Both are written to func.yaml with the deploy, and the
+// user is told. A chosen deployer is kept, knative included.
+//
+// It is not applied when the cluster deploys the func.yaml of the source
+// repository instead of this one (--remote with build.source.url), as the
+// cluster would not see it.
+func defaultKafkaDeployer(cmd *cobra.Command, cfg deployConfig, f fn.Function) (deployConfig, fn.Function) {
+	if f.Run.Kafka == nil || deployerChosen(cmd, f) || (cfg.Remote && cfg.Source != "") {
+		return cfg, f
+	}
+	cfg.Deployer = deployers.Keda
+	if f.Scale != nil && f.Scale.KEDA != nil {
+		fmt.Fprintf(cmd.OutOrStdout(), "Info: run.kafka is set and no deployer was chosen. Deploying with the %s deployer.\n", deployers.Keda)
+		return cfg, f
+	}
+	scale := fn.ScaleOptions{}
+	if f.Scale != nil {
+		scale = *f.Scale
+	}
+	scale.KEDA = &fn.KEDAScaleOptions{Triggers: []fn.KEDATrigger{{Type: fn.ScalerTypeKafka}}}
+	f.Scale = &scale
+	fmt.Fprintf(cmd.OutOrStdout(), "Info: run.kafka is set and no deployer was chosen. Deploying with the %s deployer, scaled on consumer lag by a kafka trigger added to scale.keda.\n", deployers.Keda)
+	return cfg, f
 }
 
 // deployerChosen reports whether a deployer was chosen for f rather than left
