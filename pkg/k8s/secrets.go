@@ -89,6 +89,12 @@ func DeleteSecrets(ctx context.Context, namespaceOverride string, listOptions me
 	return client.CoreV1().Secrets(namespace).DeleteCollection(ctx, metav1.DeleteOptions{}, listOptions)
 }
 
+// RegistrySecretName returns the name of the registry Secret func writes for
+// the function named function.
+func RegistrySecretName(function string) string {
+	return function + "-registry-auth"
+}
+
 // NewRegistrySecret returns the Secret holding the registry credentials of
 // function f, of type kubernetes.io/dockerconfigjson, the standard type for
 // them, which image pull secrets require. Remote builds mount its
@@ -112,7 +118,7 @@ func NewRegistrySecret(f fn.Function, username, password, server string) (corev1
 
 	return corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        f.Name + "-registry-auth",
+			Name:        RegistrySecretName(f.Name),
 			Labels:      labels,
 			Annotations: f.Deploy.Annotations,
 		},

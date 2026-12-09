@@ -26,9 +26,13 @@ type SyncConfig struct {
 	RepoRevision string
 	RepoDir      string
 	// If set, SyncFunctionCR creates or updates this Secret and names it in
-	// the Function CR's .spec.registry.authSecretRef.
+	// the Function CR's .spec.registry.authSecretRef. If nil, it removes that
+	// reference only when it names func's own Secret (k8s.RegistrySecretName).
 	RegistrySecret *v1.Secret
 }
+
+// lastDeployedAnnotation holds the time func last deployed the function.
+const lastDeployedAnnotation = "functions.knative.dev/last-deployed"
 
 // ensureSecret creates or updates a Secret.
 // Defaults to k8s.EnsureSecretExist; overridden in tests.
@@ -36,7 +40,9 @@ var ensureSecret = k8s.EnsureSecretExist
 
 // SyncFunctionCR creates or updates a Function CR for the given function.
 // It sets up Kubernetes clients, checks if the Function CRD exists on the
-// cluster, and creates or updates the CR accordingly.
+// cluster, and creates or updates the CR accordingly. It changes only the
+// fields func manages, and leaves the rest of the spec, and the status, to
+// the user and the operator.
 func SyncFunctionCR(ctx context.Context, cfg SyncConfig) error {
 	cl, disc, err := newClients()
 	if err != nil {
@@ -98,60 +104,66 @@ func syncFunctionCR(ctx context.Context, cl ctrlclient.Client, disc discovery.Di
 		return nil
 	}
 
-	// Build desired spec
-	var registrySecretRef *v1.LocalObjectReference
 	if cfg.RegistrySecret != nil {
 		if err := ensureSecret(ctx, *cfg.RegistrySecret, cfg.Namespace); err != nil {
 			return fmt.Errorf("creating registry secret: %w", err)
 		}
-		registrySecretRef = &v1.LocalObjectReference{Name: cfg.RegistrySecret.Name}
 	}
 
-	desiredSpec := v1alpha1.FunctionSpec{
-		Repository: v1alpha1.FunctionSpecRepository{
-			URL:      cfg.RepoURL,
-			Revision: cfg.RepoRevision,
-			Dir:      cfg.RepoDir,
-		},
-	}
-	if registrySecretRef != nil {
-		desiredSpec.Registry.AuthSecretRef = registrySecretRef
-	}
-
-	// Look up existing CR
 	existing, err := findExistingCR(ctx, cl, cfg.FunctionName, cfg.Namespace)
 	if err != nil {
 		return fmt.Errorf("looking up existing Function CR: %w", err)
 	}
 
-	if existing != nil {
-		existing.Spec = desiredSpec
-		if existing.Annotations == nil {
-			existing.Annotations = map[string]string{}
+	if existing == nil {
+		fn := &v1alpha1.Function{
+			ObjectMeta: metav1.ObjectMeta{Name: cfg.FunctionName, Namespace: cfg.Namespace},
 		}
-		existing.Annotations["functions.knative.dev/last-deployed"] = time.Now().UTC().Format(time.RFC3339)
-		if err := cl.Update(ctx, existing); err != nil {
-			return fmt.Errorf("updating Function CR: %w", err)
+		setManagedFields(fn, cfg)
+		if err := cl.Create(ctx, fn); err != nil {
+			return fmt.Errorf("creating Function CR: %w", err)
 		}
-		fmt.Fprintf(os.Stderr, "Function CR %q updated in namespace %q\n", existing.Name, cfg.Namespace)
+		fmt.Fprintf(os.Stderr, "Function CR %q created in namespace %q\n", cfg.FunctionName, cfg.Namespace)
 		return nil
 	}
 
-	fn := &v1alpha1.Function{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      cfg.FunctionName,
-			Namespace: cfg.Namespace,
-			Annotations: map[string]string{
-				"functions.knative.dev/last-deployed": time.Now().UTC().Format(time.RFC3339),
-			},
-		},
-		Spec: desiredSpec,
+	// Send only what changed, as a merge patch. It holds no resourceVersion,
+	// so a write in between, such as the operator's to the status, does not
+	// make it fail, and it cannot undo another field changed in between.
+	base := existing.DeepCopy()
+	setManagedFields(existing, cfg)
+	if err := cl.Patch(ctx, existing, ctrlclient.MergeFrom(base)); err != nil {
+		return fmt.Errorf("updating Function CR: %w", err)
 	}
-	if err := cl.Create(ctx, fn); err != nil {
-		return fmt.Errorf("creating Function CR: %w", err)
-	}
-	fmt.Fprintf(os.Stderr, "Function CR %q created in namespace %q\n", cfg.FunctionName, cfg.Namespace)
+	fmt.Fprintf(os.Stderr, "Function CR %q updated in namespace %q\n", existing.Name, cfg.Namespace)
 	return nil
+}
+
+// setManagedFields sets the fields of fn that func manages to what this
+// deploy declares: the repository it deployed, the registry Secret when it
+// has a login, and the time of the deploy. A field the deploy has no value
+// for, as an empty revision, is cleared, and a value set by hand is
+// overwritten. The one exception is the registry Secret reference when func
+// has no login: it goes only if it names func's own Secret. A user can name a
+// Secret of their own for a login func cannot put in its Secret, such as a
+// --token one, and the operator needs it to push its rebuilds. Every other
+// field stays as it is.
+func setManagedFields(fn *v1alpha1.Function, cfg SyncConfig) {
+	fn.Spec.Repository.URL = cfg.RepoURL
+	fn.Spec.Repository.Revision = cfg.RepoRevision
+	fn.Spec.Repository.Dir = cfg.RepoDir
+
+	switch ref := fn.Spec.Registry.AuthSecretRef; {
+	case cfg.RegistrySecret != nil:
+		fn.Spec.Registry.AuthSecretRef = &v1.LocalObjectReference{Name: cfg.RegistrySecret.Name}
+	case ref != nil && ref.Name == k8s.RegistrySecretName(cfg.FunctionName):
+		fn.Spec.Registry.AuthSecretRef = nil
+	}
+
+	if fn.Annotations == nil {
+		fn.Annotations = map[string]string{}
+	}
+	fn.Annotations[lastDeployedAnnotation] = time.Now().UTC().Format(time.RFC3339)
 }
 
 // removeFunctionCR deletes the CR that syncFunctionCR would update for the
