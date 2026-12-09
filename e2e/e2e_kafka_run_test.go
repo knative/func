@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -90,14 +89,11 @@ func TestKafkaRun_Delivery(t *testing.T) {
 	run.waitForOutput(t, token, time.Minute)
 	waitForKafkaCommit(t, brokers, group, topic, offset+1)
 
-	// Ctrl-C stops the run cleanly: func exits as interrupted, and the runtime
-	// left the consumer group rather than being killed, which would keep it a
-	// member until its session timed out.
+	// Ctrl-C stops the run cleanly: func exits 0 (it exits 130 only after
+	// printing an error), and the runtime left the consumer group rather than
+	// being killed, which would keep it a member until its session timed out.
 	if err := run.interrupt(t); err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 130 {
-			t.Fatalf("func run did not exit as interrupted (status 0 or 130): %v", err)
-		}
+		t.Fatalf("func run did not exit cleanly on interrupt: %v. output:\n%s", err, run.output())
 	}
 	waitForKafkaGroupEmpty(t, brokers, group)
 }
