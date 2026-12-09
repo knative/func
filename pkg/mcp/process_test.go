@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,58 @@ import (
 	"testing"
 	"time"
 )
+
+func TestScanForReadyDrainsOversizedLine(t *testing.T) {
+	reader, writer := io.Pipe()
+	tail := newTailBuffer(10)
+	ready := make(chan readyResult, 1)
+	scanDone := make(chan struct{})
+	go func() {
+		scanForReady(reader, tail, ready)
+		close(scanDone)
+	}()
+
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := fmt.Fprintln(writer, `{"host":"127.0.0.1","port":"8080"}`)
+		if err == nil {
+			_, err = fmt.Fprintln(writer, strings.Repeat("x", maxOutputLineSize+1))
+		}
+		if err == nil {
+			_, err = fmt.Fprintln(writer, "output after oversized line")
+		}
+		_ = writer.Close()
+		writeDone <- err
+	}()
+
+	select {
+	case got := <-ready:
+		if got.host != "127.0.0.1" || got.port != "8080" {
+			t.Fatalf("unexpected readiness result: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for readiness line")
+	}
+
+	select {
+	case err := <-writeDone:
+		if err != nil {
+			t.Fatalf("writer failed after oversized output line: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("writer blocked after oversized output line")
+	}
+
+	select {
+	case <-scanDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scanner did not finish after the writer closed")
+	}
+
+	if got := tail.String(); !strings.Contains(got, "[line omitted: exceeds 1 MiB]") || !strings.Contains(got, "output after oversized line") {
+		t.Fatalf("expected bounded marker and later output in tail, got %q", got)
+	}
+}
 
 // TestRunRegistry_ReserveActivateRemove verifies the basic lifecycle of a
 // runRegistry entry, including rejection of a duplicate reserve for the same
