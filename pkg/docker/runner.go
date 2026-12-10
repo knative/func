@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"io"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/api/pkg/stdcopy"
@@ -46,9 +48,11 @@ func (e ErrNoImage) Error() string {
 
 // Runner starts and stops functions as local containers.
 type Runner struct {
-	verbose bool // Verbose logging
-	out     io.Writer
-	errOut  io.Writer
+	verbose   bool // Verbose logging
+	out       io.Writer
+	errOut    io.Writer
+	newClient func() (DockerClient, error)
+	dialFn    func(host, port string, dialTimeout time.Duration) error
 }
 
 // NewRunner creates an instance of a docker-backed runner.
@@ -57,18 +61,23 @@ func NewRunner(verbose bool, out, errOut io.Writer) *Runner {
 		verbose: verbose,
 		out:     out,
 		errOut:  errOut,
+		newClient: func() (DockerClient, error) {
+			c, _, err := NewClient(client.DefaultDockerHost)
+			return c, err
+		},
+		dialFn: dial,
 	}
 }
 
 // Run the function.
-func (n *Runner) Run(ctx context.Context, f fn.Function, address string, startTimeout time.Duration) (job *fn.Job, err error) {
-
+func (n *Runner) Run(ctx context.Context, f fn.Function, address string, startTimeout time.Duration) (*fn.Job, error) {
 	var (
 		host = DefaultHost
 		port = DefaultPort
 		c    DockerClient // Docker client
 		id   string       // ID of running container
 		conn net.Conn     // Connection to container's stdio
+		err  error
 
 		// Channels for gathering runtime errors from the container instance
 		copyErrCh = make(chan error, 10)
@@ -79,7 +88,6 @@ func (n *Runner) Run(ctx context.Context, f fn.Function, address string, startTi
 
 	// Parse address if provided
 	if address != "" {
-		var err error
 		host, port, err = net.SplitHostPort(address)
 		if err != nil {
 			return nil, fmt.Errorf("invalid address format '%s': %w", address, err)
@@ -90,134 +98,187 @@ func (n *Runner) Run(ctx context.Context, f fn.Function, address string, startTi
 	port = choosePort(host, port, DefaultDialTimeout)
 
 	if f.Build.Image == "" {
-		return job, ErrNoImage{}
-	}
-	if c, _, err = NewClient(client.DefaultDockerHost); err != nil {
-		return job, errors.Wrap(err, "failed to create Docker API client")
-	}
-	if id, err = newContainer(ctx, c, f, host, port, n.verbose, n.errOut); err != nil {
-		return job, errors.Wrap(err, "runner unable to create container")
-	}
-	if conn, err = copyStdio(ctx, c, id, copyErrCh, n.out, n.errOut); err != nil {
-		return
+		return nil, ErrNoImage{}
 	}
 
-	// Wait for errors premature exits
+	newClientFn := n.newClient
+	if newClientFn == nil {
+		newClientFn = func() (DockerClient, error) {
+			dc, _, err := NewClient(client.DefaultDockerHost)
+			return dc, err
+		}
+	}
+	dialFn := n.dialFn
+	if dialFn == nil {
+		dialFn = dial
+	}
+
+	if c, err = newClientFn(); err != nil {
+		return nil, errors.Wrap(err, "failed to create Docker API client")
+	}
+	if id, err = newContainer(ctx, c, f, host, port, n.verbose, n.errOut); err != nil {
+		_ = c.Close()
+		return nil, errors.Wrap(err, "runner unable to create container")
+	}
+
+	var (
+		started  bool
+		stopOnce sync.Once
+		stopErr  error
+		doneCh   = make(chan struct{})
+	)
+	// Stopper is idempotent so both startup failure cleanup and caller-invoked
+	// job.Stop() calls can tear down resources safely without panicking on a
+	// closed DockerClient.
+	stop := func() error {
+		stopOnce.Do(func() {
+			close(doneCh)
+			var (
+				errs    []error
+				timeout = DefaultStopTimeout
+				bgCtx   = context.Background()
+			)
+			if started {
+				timeoutSecs := int(timeout.Seconds())
+				ctrStopOpts := client.ContainerStopOptions{
+					Timeout: &timeoutSecs,
+				}
+				if _, stopCtrErr := c.ContainerStop(bgCtx, id, ctrStopOpts); stopCtrErr != nil {
+					errs = append(errs, fmt.Errorf("error stopping container %v: %v", id, stopCtrErr))
+				}
+			}
+			if _, rmErr := c.ContainerRemove(bgCtx, id, client.ContainerRemoveOptions{}); rmErr != nil {
+				errs = append(errs, fmt.Errorf("error removing container %v: %v", id, rmErr))
+			}
+			if conn != nil {
+				if closeConnErr := conn.Close(); closeConnErr != nil {
+					errs = append(errs, fmt.Errorf("error closing connection to container: %v", closeConnErr))
+				}
+			}
+			if closeClientErr := c.Close(); closeClientErr != nil {
+				errs = append(errs, fmt.Errorf("error closing daemon client: %v", closeClientErr))
+			}
+			stopErr = stderrors.Join(errs...)
+		})
+		return stopErr
+	}
+
+	if conn, err = copyStdio(ctx, c, id, copyErrCh, n.out, n.errOut); err != nil {
+		_ = stop()
+		return nil, err
+	}
+
+	// Wait for errors or premature exits
 	contWaitResult := c.ContainerWait(ctx, id, client.ContainerWaitOptions{
 		Condition: container.WaitConditionNextExit,
 	})
 	go func() {
-		for {
+		var (
+			copyCh    = copyErrCh
+			resultCh  = contWaitResult.Result
+			waitErrCh = contWaitResult.Error
+		)
+		sendErr := func(e error) {
+			if e == nil {
+				return
+			}
 			select {
-			case err = <-copyErrCh:
-				runtimeErrCh <- err
-			case body := <-contWaitResult.Result:
+			case runtimeErrCh <- e:
+			case <-doneCh:
+			}
+		}
+		for copyCh != nil || resultCh != nil || waitErrCh != nil {
+			select {
+			case <-doneCh:
+				return
+			case copyErr, ok := <-copyCh:
+				if !ok {
+					copyCh = nil
+					continue
+				}
+				sendErr(copyErr)
+			case body, ok := <-resultCh:
+				if !ok {
+					resultCh = nil
+					continue
+				}
 				// NOTE: currently an exit is not expected and thus a return, for any
 				// reason, is considered an error even when the exit code is 0.
 				// Functions are expected to be long-running processes that do not exit
-				// of their own accord when run locally.  Should this expectation
+				// of their own accord when run locally. Should this expectation
 				// change in the future, this channel-based wait may need to be
 				// expanded to accept the case of a voluntary, successful exit.
-				runtimeErrCh <- fmt.Errorf("exited code %v", body.StatusCode)
-			case err = <-contWaitResult.Error:
-				runtimeErrCh <- err
+				sendErr(fmt.Errorf("exited code %v", body.StatusCode))
+			case waitErr, ok := <-waitErrCh:
+				if !ok {
+					waitErrCh = nil
+					continue
+				}
+				sendErr(waitErr)
 			}
 		}
 	}()
 
 	if _, err = c.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
-		return job, errors.Wrap(err, "runner unable to start container")
+		_ = stop()
+		return nil, errors.Wrap(err, "runner unable to start container")
+	}
+	started = true
+
+	// Wait for the container to become ready (listening on host:port), failing
+	// fast on context cancellation, timeout, or premature container exit.
+	var (
+		waitCtx    context.Context
+		cancelWait context.CancelFunc
+	)
+	if startTimeout > 0 {
+		waitCtx, cancelWait = context.WithTimeout(ctx, startTimeout)
+	} else {
+		waitCtx, cancelWait = context.WithCancel(ctx)
+	}
+	defer cancelWait()
+	dialTimeout := DefaultDialTimeout
+	if startTimeout > 0 && startTimeout < dialTimeout {
+		dialTimeout = startTimeout
 	}
 
-	readyCh := make(chan error, 1)
+	readyCh := make(chan struct{})
 	go func() {
-		deadline := time.Now().Add(startTimeout)
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
 		for {
-			if time.Now().After(deadline) {
-				readyCh <- fmt.Errorf("container did not become ready in %v", startTimeout)
+			if dialFn(host, port, dialTimeout) == nil {
+				close(readyCh)
 				return
 			}
-			if err = dial(host, port, 500*time.Millisecond); err == nil {
-				readyCh <- nil
+			select {
+			case <-waitCtx.Done():
 				return
+			case <-ticker.C:
 			}
-			time.Sleep(100 * time.Millisecond)
 		}
 	}()
 
 	select {
-	case err = <-readyCh:
-		if err != nil {
-			return job, err
+	case <-readyCh:
+	case runtimeErr := <-runtimeErrCh:
+		_ = stop()
+		return nil, fmt.Errorf("container error before readiness: %w", runtimeErr)
+	case <-waitCtx.Done():
+		_ = stop()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-	case <-ctx.Done():
-		return job, ctx.Err()
-	}
-
-	// Stopper
-	stop := func() error {
-		var (
-			timeout = DefaultStopTimeout
-			ctx     = context.Background()
-		)
-		timeoutSecs := int(timeout.Seconds())
-		ctrStopOpts := client.ContainerStopOptions{
-			Timeout: &timeoutSecs,
-		}
-		if _, err = c.ContainerStop(ctx, id, ctrStopOpts); err != nil {
-			return fmt.Errorf("error stopping container %v: %v", id, err)
-		}
-		if _, err = c.ContainerRemove(ctx, id, client.ContainerRemoveOptions{}); err != nil {
-			return fmt.Errorf("error removing container %v: %v", id, err)
-		}
-		if err = conn.Close(); err != nil {
-			return fmt.Errorf("error closing connection to container: %v", err)
-		}
-		if err = c.Close(); err != nil {
-			return fmt.Errorf("error closing daemon client: %v", err)
-		}
-		return nil
-	}
-
-	if startTimeout > 0 {
-		startCtx, cancel := context.WithTimeout(context.Background(), startTimeout)
-		defer cancel()
-
-		readyCh := make(chan struct{})
-		go func() {
-			ticker := time.NewTicker(100 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				if err := dial(host, port, DefaultDialTimeout); err == nil {
-					select {
-					case readyCh <- struct{}{}:
-					default:
-					}
-					return
-				}
-				select {
-				case <-startCtx.Done():
-					return
-				case <-ticker.C:
-				}
-			}
-		}()
-
-		select {
-		case <-readyCh:
-
-		case err := <-runtimeErrCh:
-			_ = stop()
-			return nil, fmt.Errorf("container error before readiness: %w", err)
-		case <-startCtx.Done():
-			_ = stop()
-			return nil, fmt.Errorf("timeout waiting for function to start")
-		}
-
+		return nil, fmt.Errorf("container did not become ready in %v", startTimeout)
 	}
 
 	// Job reporting port, runtime errors and provides a mechanism for stopping.
-	return fn.NewJob(f, host, port, runtimeErrCh, stop, n.verbose)
+	job, err := fn.NewJob(f, host, port, runtimeErrCh, stop, n.verbose)
+	if err != nil {
+		_ = stop()
+		return nil, err
+	}
+	return job, nil
 }
 
 // Dial the given (tcp) port on the given interface, returning an error if it is
