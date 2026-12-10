@@ -129,7 +129,7 @@ The help text provides authoritative parameter information and usage context.
   - `path` (directory containing the Function to deploy)
 - **FIRST deployment:** Also requires `registry` parameter (e.g., docker.io/username or ghcr.io/username)
 - **SUBSEQUENT deployments:** Only path is required (reuses previous config from func.yaml)
-- **Optional** `builder` parameter: "host" (default for go/python) or "pack" (default for node/typescript/rust/java)
+- **Optional** `builder` parameter: "pack" (default), "host" (recommended for go/python: faster, no container runtime needed), or "s2i"
 - Check if func.yaml exists at path to determine if this is first or subsequent deployment
 
 #### Understanding the Registry Parameter
