@@ -24,6 +24,12 @@ var runReadyTimeout = 3 * time.Minute
 // inclusion in diagnostic error messages.
 const tailBufferSize = 200
 
+// maxOutputLineSize bounds the amount of data retained for an individual
+// subprocess output line. Longer lines are still drained, but omitted from
+// diagnostics so a function can emit large logs without stopping its run or
+// making the MCP server retain an unbounded line.
+const maxOutputLineSize = 1 << 20
+
 // stderrDrainTimeout bounds how long Start waits, after the subprocess has
 // exited, for its remaining stderr output to be captured for diagnostics.
 const stderrDrainTimeout = 500 * time.Millisecond
@@ -206,16 +212,42 @@ type runReadyLine struct {
 func scanForReady(r io.ReadCloser, tail *tailBuffer, ready chan<- readyResult) {
 	defer r.Close()
 	sent := false
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64*1024), 1<<20)
-	for scanner.Scan() {
-		line := scanner.Text()
-		tail.WriteLine("stdout: " + line)
-		if !sent {
-			if host, port, ok := parseReadyLine(line); ok {
-				sent = true
-				ready <- readyResult{host: host, port: port}
+	reader := bufio.NewReader(r)
+	for {
+		line := make([]byte, 0, 4096)
+		oversized := false
+		var readErr error
+		for {
+			fragment, prefix, err := reader.ReadLine()
+			readErr = err
+			if !oversized {
+				if len(line)+len(fragment) > maxOutputLineSize {
+					line = nil
+					oversized = true
+				} else {
+					line = append(line, fragment...)
+				}
 			}
+			if !prefix || err != nil {
+				break
+			}
+		}
+
+		if !oversized && (len(line) > 0 || readErr == nil) {
+			text := string(line)
+			tail.WriteLine("stdout: " + text)
+			if !sent {
+				if host, port, ok := parseReadyLine(text); ok {
+					sent = true
+					ready <- readyResult{host: host, port: port}
+				}
+			}
+		} else if oversized {
+			tail.WriteLine("stdout: [line omitted: exceeds 1 MiB]")
+		}
+
+		if readErr != nil {
+			return
 		}
 	}
 }
