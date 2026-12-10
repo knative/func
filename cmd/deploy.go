@@ -348,6 +348,14 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 		}
 	}
 
+	// Stop before building or creating anything if the cluster lacks
+	// something this deploy needs, such as Knative Serving for the knative
+	// deployer, or the broker a subscription names. Skipped when the cluster
+	// cannot be asked.
+	if err = clusterPrecheck(cmd.Context(), f, cfg.Deployer); err != nil {
+		return
+	}
+
 	changingNamespace := func(f fn.Function) bool {
 		// We're changing namespace if:
 		return f.Deploy.Namespace != "" && // it's already deployed
@@ -469,6 +477,11 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 	// changes to the filesystem should not rebuild again unless `--build`
 	return f.Stamp()
 }
+
+// clusterPrecheck checks that the cluster has what deploying a function with
+// a deployer needs. A variable so that tests, which have no cluster, can
+// replace it.
+var clusterPrecheck = k8s.PrecheckDeploy
 
 // build determines if the function should be built based on given flag
 func build(cmd *cobra.Command, flag string, f fn.Function) (bool, error) {
