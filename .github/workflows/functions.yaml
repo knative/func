@@ -157,7 +157,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      FUNC_CLUSTER_RETRIES: 5
+      FUNC_CLUSTER_RETRIES: 2
       FUNC_INT_TEKTON_ENABLED: true
       FUNC_INT_GITLAB_ENABLED: true
       FUNC_INT_GITLAB_HOSTNAME: gitlab.localtest.me
@@ -224,7 +224,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      FUNC_CLUSTER_RETRIES: 5
+      FUNC_CLUSTER_RETRIES: 2
       # Slim cluster: install only what the Kafka test needs. KEDA creates the
       # ScaledObject/TriggerAuthentication, the broker serves run.kafka, and the
       # registry backs the containerd image mirror. Everything else is off.
@@ -285,7 +285,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      FUNC_CLUSTER_RETRIES: 5
+      FUNC_CLUSTER_RETRIES: 2
       FUNC_E2E_CLEAN: false # cluster only used once
       FUNC_E2E_VERBOSE: true
       FUNC_CLUSTER_KEDA: "false" # these tests don't use KEDA; skip it to free cluster CPU (PR #3914 'Insufficient cpu')
@@ -346,7 +346,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      FUNC_CLUSTER_RETRIES: 5
+      FUNC_CLUSTER_RETRIES: 2
       FUNC_E2E_CLEAN: false # cluster only used once
       FUNC_E2E_VERBOSE: true
       # The keda cases needing keda on the cluster are all Route cases, and
@@ -412,7 +412,7 @@ jobs:
           - "ubuntu-26.04-arm" # ARM64
     runs-on: ${{ matrix.os }}
     env:
-      FUNC_CLUSTER_RETRIES: 5
+      FUNC_CLUSTER_RETRIES: 2
       FUNC_E2E_PODMAN: true
       FUNC_E2E_CLEAN: false # cluster only used once
       FUNC_E2E_VERBOSE: true
@@ -480,7 +480,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      FUNC_CLUSTER_RETRIES: 5 # Cluster allocation retries
+      FUNC_CLUSTER_RETRIES: 2 # Cluster allocation retries
       FUNC_E2E_CLEAN: false # Skip deletes (cluster not reused)
       FUNC_E2E_MATRIX: true # Enables the language runtime matrix tests
       FUNC_E2E_VERBOSE: true
@@ -560,7 +560,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
-      FUNC_CLUSTER_RETRIES: 5
+      FUNC_CLUSTER_RETRIES: 2
       FUNC_E2E_CLEAN: false
       FUNC_E2E_VERBOSE: true
     steps:
