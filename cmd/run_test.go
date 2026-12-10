@@ -2,7 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -515,6 +519,122 @@ func TestRun_Address(t *testing.T) {
 	<-ctx.Done()
 	if err := <-runErrCh; err != nil { // wait for completion of assertions
 		t.Fatal(err)
+	}
+}
+
+// TestRun_RuntimeError ensures an error reported by the running job (the
+// function, or the Kafka runtime beside it, exiting) ends the run with that
+// error, after stopping the job, rather than as a success, and that an error
+// stopping the job fails the run too, alone or with the runtime error.
+func TestRun_RuntimeError(t *testing.T) {
+	runtimeErr := errors.New("exited unexpectedly")
+	stopErr := errors.New("container not removed")
+	tests := []struct {
+		name       string
+		runtimeErr error // reported by the job, ending the run; nil: the run is interrupted
+		stopErr    error // returned stopping the job
+	}{
+		{name: "runtime error", runtimeErr: runtimeErr},
+		{name: "stop error", stopErr: stopErr},
+		{name: "both", runtimeErr: runtimeErr, stopErr: stopErr},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			if _, err := fn.New().Init(fn.Function{Root: root, Runtime: "go"}); err != nil {
+				t.Fatal(err)
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stopped := false
+			runner := mock.NewRunner()
+			runner.RunFn = func(_ context.Context, f fn.Function, _ string, _ time.Duration) (*fn.Job, error) {
+				errs := make(chan error, 1)
+				if tt.runtimeErr != nil {
+					errs <- tt.runtimeErr
+				} else {
+					cancel() // as Ctrl-C does
+				}
+				stop := func() error { stopped = true; return tt.stopErr }
+				return fn.NewJob(f, "127.0.0.1", "8080", errs, stop, false)
+			}
+
+			cmd := NewRunCmd(NewTestClient(
+				fn.WithRunner(runner),
+				fn.WithRegistry("ghcr.com/reg"),
+			))
+			cmd.SetArgs([]string{})
+			err := cmd.ExecuteContext(ctx)
+			for _, want := range []error{tt.runtimeErr, tt.stopErr} {
+				if want != nil && !errors.Is(err, want) {
+					t.Errorf("expected the run to fail with %q, got %v", want, err)
+				}
+			}
+			if !stopped {
+				t.Fatal("the job was not stopped")
+			}
+		})
+	}
+}
+
+// TestRun_InvalidKafka ensures func run rejects an invalid run.kafka, as every
+// other command does, before building or running the function.
+func TestRun_InvalidKafka(t *testing.T) {
+	tests := []struct {
+		name     string
+		template string
+		kafka    string // the run.kafka block appended to func.yaml
+		want     string
+	}{
+		{
+			name:     "incomplete",
+			template: "cloudevents",
+			kafka:    "run:\n  kafka:\n    brokers: localhost:9092\n    consumerGroup: g\n",
+			want:     "run.kafka.topic is required",
+		},
+		{
+			name:     "not a CloudEvents function",
+			template: "http",
+			kafka:    "run:\n  kafka:\n    brokers: localhost:9092\n    topic: t\n    consumerGroup: g\n",
+			want:     "run.kafka is only supported with invoke: cloudevent",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			if _, err := fn.New().Init(fn.Function{Root: root, Runtime: "go", Template: tt.template}); err != nil {
+				t.Fatal(err)
+			}
+			// Written by hand: writing it through the API would validate it.
+			file, err := os.OpenFile(filepath.Join(root, fn.FunctionFile), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = file.WriteString(tt.kafka)
+			if cerr := file.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			builder := mock.NewBuilder()
+			runner := mock.NewRunner()
+			cmd := NewRunCmd(NewTestClient(
+				fn.WithBuilder(builder),
+				fn.WithRunner(runner),
+				fn.WithRegistry(TestRegistry),
+			))
+			cmd.SetArgs([]string{"--build=true", "--builder=pack"})
+			err = cmd.ExecuteContext(t.Context())
+			if err == nil || !strings.Contains(err.Error(), "invalid run.kafka: ") || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("expected an invalid run.kafka error containing %q, got %v", tt.want, err)
+			}
+			if builder.BuildInvoked || runner.RunInvoked {
+				t.Fatalf("the function was built (%v) or run (%v) despite the invalid run.kafka", builder.BuildInvoked, runner.RunInvoked)
+			}
+		})
 	}
 }
 

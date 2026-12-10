@@ -1,38 +1,92 @@
 # Local development
 
-This page covers how to develop and test a Kafka function on your machine, and what
-is and isn't available locally today.
+This page covers how to develop and test a Kafka function on your machine.
 
 ## What runs locally
 
-`func run` starts your function locally as a plain CloudEvents-over-HTTP server. The
-**Kafka runtime sidecar is not part of a local run**, so the managed sidecar
-delivery path does not run locally — for most languages this means a locally-run
-function does **not** connect to a broker or consume any topic, and `run.kafka`'s
-sidecar wiring only takes effect when the function is deployed to a cluster.
+When `run.kafka` is set, `func run` starts the **Kafka runtime** as a process next
+to your function. It is the program
+that runs as the sidecar when the function is deployed, possibly at a newer version
+(see [Where the runtime comes from](#where-the-runtime-comes-from)):
+it consumes the topic and POSTs each record to the function as a CloudEvent,
+committing the offset only on a `2xx`, with the same `run.kafka.delivery` retry,
+backoff and timeout settings. Your function runs as a plain CloudEvents-over-HTTP
+server, exactly as it does on the cluster. This works the same for every language,
+whether the function runs as a host process (`--builder host`) or in a container.
 
-> **Go is an exception.** Go functions still carry the legacy in-process Kafka
-> consumer. When `run.kafka` is fully configured, `func run` sets
-> `FUNC_TRANSPORT=kafka` (plus `KAFKA_*`) and the Go scaffold connects **directly** to
-> the broker and consumes the topic in-process — so a Go local run *does* talk to
-> Kafka if the broker is reachable (and if it is **not** reachable, `func run` never
-> becomes ready and eventually fails with a timeout). This path is being retired in
-> favor of the sidecar.
->
-> One consequence: while `run.kafka` is set, the in-process Kafka server registers
-> only `/health/readiness` and `/health/liveness` — **not** `/`. So the `func invoke`
-> approach below does **not** reach a Go handler (the POST to `/` returns 404, even
-> though `func invoke` may still report success). To exercise a Go handler with
-> `func invoke`, temporarily remove `run.kafka` from `func.yaml` so `func run` starts
-> a plain CloudEvents HTTP server — or just test the handler with an ordinary Go test.
-> For every **other** language `func run` always starts the plain HTTP server, so
-> `func invoke` works as described.
+`func run` reports the function running only once the runtime has joined the
+consumer group. If the broker is unreachable or the credentials are rejected,
+`func run` fails with the runtime's error rather than starting a function that
+silently receives nothing. A topic that does not exist is not an error on a broker
+that creates topics automatically, as Kafka does by default: the broker creates it,
+so a misspelled `run.kafka.topic` leaves the run consuming from a new, empty topic.
+Joining the group does not guarantee partitions, though: if other members of the
+group (another `func run` of the function, or the deployed function's replicas)
+already hold every partition of the topic, the local run is ready but receives
+nothing. The runtime's output is shown in the `func run` output prefixed with
+`[kafka]`, and it stops with the function: it commits the offsets of the records
+delivered so far and leaves the group, and a delivery it cuts short is not
+committed, so a later run delivers that record again. It stops that way even when
+`func run` itself is killed without a chance to stop it (for example with
+`kill -9`): its standard input is a pipe from `func run`, which closes then, and the
+runtime stops when it does. On Ctrl-C, though, the function may stop first: with a
+finite `run.kafka.delivery.retry`, a delivery whose last attempt fails because of
+that is dropped.
 
-That is fine for most development, because your function's job is simply to handle a
-CloudEvent. You can exercise that logic locally by sending it a CloudEvent shaped
-like one the runtime would deliver.
+```console
+$ func run
+...
+[kafka] {"level":"info","brokers":["localhost:9092"],"topic":"orders","group":"orders-dev","message":"connecting to kafka"}
+[kafka] {"level":"info","message":"kafka consumer ready (partitions assigned)"}
+Function running on 127.0.0.1:8080
+```
+
+### Configuring a local run
+
+`func run` rejects a `run.kafka` block that `func deploy` rejects, before building
+or starting the function: it needs `brokers`, `topic` and `consumerGroup`, and the
+function must have `invoke: cloudevent`. Otherwise it uses the block as it is, so
+check it makes sense from your machine:
+
+- **Brokers** must be reachable from your machine. An in-cluster address such as
+  `my-cluster-kafka-bootstrap.kafka:9092` is not; point at a broker you can reach,
+  for example a single-node broker in a local container.
+- **Consumer group.** The local runtime joins `run.kafka.consumerGroup`. If the
+  function is also deployed against the same broker, the local run joins the same
+  group and takes over some of its partitions while it runs; `func run` names the
+  group it joins when it starts. A group with no
+  committed offsets starts at the end of the topic, so a new group receives only
+  records produced after `func run` reports the function running, and can miss one
+  produced right after that, before the runtime has looked up where the topic ends.
+- **TLS files** (`tls.caCert`, `tls.clientCert`, `tls.clientKey`) are read by the
+  runtime from your machine's filesystem, so for a local run they must be paths on
+  your machine; a relative path is relative to the function's directory. (Deployed,
+  they are paths inside the sidecar, mounted from `run.volumes`.)
+- **SASL credentials** given as inline values are used as is. A
+  `{{ secret:name:key }}` or `{{ configMap:name:key }}` reference names a cluster
+  resource that `func run` cannot read: it is passed to the runtime verbatim, so
+  authentication fails, and `func run` warns about it beforehand. A local run
+  against a SASL-secured broker therefore needs inline credentials.
+
+### Where the runtime comes from
+
+The runtime is built into `func` itself, so every `func` build has it, including
+one installed with `go install`. Its version can differ from that of the sidecar
+image deployments use. `func run` starts it as a second `func` process running a
+hidden `kafka-runtime` command. To try another build of the runtime instead, for
+example a local change to it, set `FUNC_KAFKA_RUNTIME_BINARY` to the path of an
+`fkafka-runtime` binary built from
+[func-adapter-kafka](https://github.com/knative-extensions/func-adapter-kafka).
+Such a runtime does not watch its standard input, so it does not leave the
+consumer group cleanly if `func run` is killed, and on Windows stopping the run
+terminates it.
 
 ## Exercising the handler with `func invoke`
+
+You can also drive your handler directly, without producing to Kafka, by sending it
+a CloudEvent shaped like one the runtime delivers. (Without a reachable broker,
+remove `run.kafka` from `func.yaml` while you do this, since `func run` fails when
+it cannot start the runtime.)
 
 Run the function in one terminal:
 
@@ -85,17 +139,8 @@ func invoke \
   --data '{"orderId":"123","total":42}'
 ```
 
-## Testing against a real broker
+## Testing on a cluster
 
-To exercise the full path — real consumption, offset commits, retries, scaling —
-deploy to a cluster. See the
-[contributor guide](contributor-guide.md#testing-end-to-end) for a complete local
-kind + Strimzi walkthrough.
-
-## Planned: local sub-process mode
-
-A local mode that runs the actual Kafka runtime as a sub-process alongside
-`func run` — so a locally-run function can consume from a real broker without a
-cluster — is planned and tracked in
-[knative/func#4124](https://github.com/knative/func/issues/4124). Until it ships,
-use `func invoke` for handler logic and a cluster deploy for real Kafka.
+Consumer-lag autoscaling, and the deployed setup as a whole, can only be exercised
+on a cluster. See the [contributor guide](contributor-guide.md#testing-end-to-end)
+for a complete local kind + Strimzi walkthrough.

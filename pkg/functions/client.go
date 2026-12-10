@@ -86,6 +86,7 @@ type Client struct {
 	startTimeout      time.Duration     // default start timeout for all runs
 	syncer            FunctionSyncer    // Syncs Function CR after deploy
 	ciGenerator       CIGenerator       // CI workflow generator
+	kafkaRuntime      []string          // command running the Kafka runtime for runs
 }
 
 // Scaffolder wraps a function with a service scaffolding (entrypoint)
@@ -342,6 +343,16 @@ func WithDeployer(d Deployer) Option {
 func WithSyncer(s FunctionSyncer) Option {
 	return func(c *Client) {
 		c.syncer = s
+	}
+}
+
+// WithKafkaRuntime sets the command (an executable and its arguments) running
+// the Kafka runtime (knative.dev/func-adapter-kafka) that Run starts next to a
+// function consuming from run.kafka. Without one, such a function runs without
+// receiving records, with a warning.
+func WithKafkaRuntime(command ...string) Option {
+	return func(c *Client) {
+		c.kafkaRuntime = command
 	}
 }
 
@@ -1141,6 +1152,13 @@ func (c *Client) Run(ctx context.Context, f Function, options ...RunOption) (job
 		return nil, fmt.Errorf("can not run an uninitialized function")
 	}
 
+	// Reject an invalid run.kafka, as every other command does, rather than run
+	// a function that receives nothing (an incomplete block) or receives
+	// records it was not written for (not invoke: cloudevent).
+	if errs := ValidateKafka(f.Run.Kafka, f.Invoke); len(errs) > 0 {
+		return nil, fmt.Errorf("invalid run.kafka: %s", strings.Join(errs, "; "))
+	}
+
 	// timeout for this run task.
 	timeout := c.startTimeout    // client's global setting is the default
 	if f.Run.StartTimeout != 0 { // Function value, if defined, takes precedence
@@ -1154,6 +1172,19 @@ func (c *Client) Run(ctx context.Context, f Function, options ...RunOption) (job
 	// with that running task (which is likely inside a container process).
 	if job, err = c.runner.Run(ctx, f, oo.Address, timeout); err != nil {
 		return
+	}
+
+	// When the function consumes from Kafka, run the Kafka runtime next to it:
+	// the local counterpart of the sidecar injected on the cluster. Started here
+	// rather than in a runner so it works the same for every runner. The runner
+	// had the start timeout for the function to start, not counting a build it
+	// does first; waiting for the function to answer and for the runtime to
+	// become ready share one more.
+	if err = startKafkaRuntime(ctx, job, timeout, c.kafkaRuntime); err != nil {
+		if stopErr := job.Stop(); stopErr != nil {
+			fmt.Fprintf(os.Stderr, "Warning: error stopping the function: %v\n", stopErr)
+		}
+		return nil, err
 	}
 
 	// Return to the caller the effective port, a function to call to trigger

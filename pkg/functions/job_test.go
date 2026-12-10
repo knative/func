@@ -165,3 +165,35 @@ func TestJob_Stop(t *testing.T) {
 		t.Fatal("the job stopped but did not invoke the onStop handler")
 	}
 }
+
+// TestJob_StopBeforeRemoving ensures stopping a job stops the function before
+// removing the job's directory, which the function may use until it exits,
+// and still removes it when the stop fails.
+func TestJob_StopBeforeRemoving(t *testing.T) {
+	root, rm := Mktemp(t)
+	defer rm()
+	f, err := fn.New().Init(fn.Function{Runtime: "go", Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var j *fn.Job
+	var dirAtStop error
+	stopErr := errors.New("stop failed")
+	onStop := func() error {
+		_, dirAtStop = os.Stat(j.Dir())
+		return stopErr
+	}
+	if j, err = fn.NewJob(f, "127.0.0.1", "8080", nil, onStop, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Stop(); !errors.Is(err, stopErr) {
+		t.Fatalf("expected the stop's error, got %v", err)
+	}
+	if dirAtStop != nil {
+		t.Errorf("the job's directory was removed before the function was stopped: %v", dirAtStop)
+	}
+	if _, err := os.Stat(j.Dir()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the job's directory was not removed: %v", err)
+	}
+}

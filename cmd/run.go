@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ory/viper"
@@ -173,6 +174,12 @@ func runRun(cmd *cobra.Command, newClient ClientFactory) (err error) {
 		return
 	}
 
+	// Reject an invalid run.kafka before building, as every other command
+	// does. (Client.Run checks it too, for other callers.)
+	if errs := fn.ValidateKafka(f.Run.Kafka, f.Invoke); len(errs) > 0 {
+		return fmt.Errorf("invalid run.kafka: %s", strings.Join(errs, "; "))
+	}
+
 	container := f.Build.Builder != "host"
 
 	// LEGACY PYTHON: host runner can't run old parliament functions — reject.
@@ -199,6 +206,14 @@ func runRun(cmd *cobra.Command, newClient ClientFactory) (err error) {
 	}
 	if cfg.StartTimeout != 0 {
 		clientOptions = append(clientOptions, fn.WithStartTimeout(cfg.StartTimeout))
+	}
+	// The Kafka runtime started next to a function consuming from run.kafka.
+	// Without one (the func executable cannot be located), the run warns that
+	// the function will receive no records; for such a function, say why.
+	if kafkaRuntime, err := kafkaRuntimeCommand(cmd.Root()); err == nil {
+		clientOptions = append(clientOptions, fn.WithKafkaRuntime(kafkaRuntime...))
+	} else if f.Run.Kafka != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\n", err)
 	}
 
 	client, done := newClient(ClientConfig{Verbose: cfg.Verbose}, clientOptions...)
@@ -266,8 +281,10 @@ func runRun(cmd *cobra.Command, newClient ClientFactory) (err error) {
 		return wrapRunError(err, cfg.Address)
 	}
 	defer func() {
-		if err = job.Stop(); err != nil {
-			fmt.Fprintf(cmd.OutOrStderr(), "Job stop error. %v", err)
+		// Joined with err rather than assigned to it, which would discard the
+		// runtime error that ended the run (see job.Errors below).
+		if stopErr := job.Stop(); stopErr != nil {
+			err = errors.Join(err, fmt.Errorf("stopping the function: %w", stopErr))
 		}
 	}()
 

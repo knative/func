@@ -134,6 +134,9 @@ Learn more about Knative at: https://knative.dev`, cfg.Name),
 	groups.AddTo(cmd)
 	groups.SetRootUsage(cmd, nil)
 
+	// Hidden: started by `func run` for functions consuming from Kafka.
+	cmd.AddCommand(NewKafkaRuntimeCmd())
+
 	return cmd
 }
 
