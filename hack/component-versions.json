@@ -1,6 +1,6 @@
 {
 	"Contour": {
-		"version": "v1.24.0",
+		"version": "v1.24.1",
 		"owner": "knative-extensions",
 		"repo": "net-contour"
 	},
@@ -25,7 +25,7 @@
 		"version": "v0.35.2"
 	},
 	"Serving": {
-		"version": "v1.24.1",
+		"version": "v1.24.2",
 		"owner": "knative",
 		"repo": "serving"
 	},
