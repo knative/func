@@ -23,6 +23,7 @@ import (
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
 	"knative.dev/func/pkg/keda"
+	"knative.dev/func/pkg/knative"
 	"knative.dev/func/pkg/mock"
 	. "knative.dev/func/pkg/testing"
 )
@@ -3147,6 +3148,279 @@ func TestDeploy_DeployerSwitch(t *testing.T) {
 			}
 			if !deployer.DeployInvoked {
 				t.Fatal("expected the deployer to run when the switch is allowed")
+			}
+		})
+	}
+}
+
+// kafkaFunction initializes, at root, a function consuming Kafka. Its deployer
+// is requested and deployed as given, and scale is written as is: a scale.keda
+// block without deployer: keda does not pass the validation of Write, but may
+// be in a func.yaml edited by hand, which deploy reads.
+func kafkaFunction(t *testing.T, root, requested, deployed string, scale *fn.ScaleOptions) {
+	t.Helper()
+	f := fn.Function{
+		Runtime:  "go",
+		Template: "cloudevents",
+		Invoke:   "cloudevent", // required by run.kafka
+		Root:     root,
+		Registry: TestRegistry,
+		Deployer: requested,
+		Run: fn.RunSpec{Kafka: &fn.KafkaConfig{
+			Brokers: "kafka:9092", Topic: "orders", ConsumerGroup: "orders"}},
+	}
+	if deployed != "" {
+		f.Deploy = fn.DeploySpec{Namespace: "myns", Deployer: deployed}
+	}
+	if _, err := fn.New().Init(f); err != nil {
+		t.Fatal(err)
+	}
+	if scale == nil {
+		return
+	}
+	f, err := fn.NewFunction(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Scale = scale
+	bb, err := f.MarshalFuncYaml()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, fn.FunctionFile), bb, 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// kafkaDefaultNote is in the note deploy prints when it chooses keda for a
+// function consuming Kafka.
+const kafkaDefaultNote = "no deployer was chosen"
+
+// TestDeploy_KafkaDefaultDeployer ensures a function consuming Kafka deploys
+// with the keda deployer, scaled on consumer lag, when no deployer is chosen,
+// and that a deployer chosen in any of the ways one can be is kept. A chosen
+// knative is kept too, so the knative deployer goes on to reject run.kafka.
+func TestDeploy_KafkaDefaultDeployer(t *testing.T) {
+	const rejected = "not supported on the knative deployer"
+	kafkaTrigger := []fn.KEDATrigger{{Type: fn.ScalerTypeKafka}}
+	httpTrigger := []fn.KEDATrigger{{Type: fn.ScalerTypeHTTP}}
+	minMax := func(min, max int64) *fn.ScaleOptions { return &fn.ScaleOptions{Min: &min, Max: &max} }
+
+	for _, tt := range []struct {
+		name         string
+		noKafka      bool
+		args         []string         // beyond --namespace myns
+		env          string           // FUNC_DEPLOYER
+		requested    string           // func.yaml deployer
+		deployed     string           // func.yaml deploy.deployer
+		global       string           // global config deployer
+		scale        *fn.ScaleOptions // func.yaml scale
+		want         string           // deployer the client is asked to deploy with
+		wantScaler   string           // scaler type recorded by the deploy
+		wantTriggers []fn.KEDATrigger // scale.keda.triggers written to func.yaml
+		wantNote     bool             // whether the keda default is announced
+		wantErr      string
+	}{
+		{name: "none chosen: keda with a kafka trigger", want: deployers.Keda, wantScaler: fn.ScalerTypeKafka, wantTriggers: kafkaTrigger, wantNote: true},
+		{name: "none chosen, scale.min and max: kept beside the kafka trigger", scale: minMax(0, 3), want: deployers.Keda, wantScaler: fn.ScalerTypeKafka, wantTriggers: kafkaTrigger, wantNote: true},
+		{name: "none chosen, scale.keda of its own: kept", scale: &fn.ScaleOptions{KEDA: &fn.KEDAScaleOptions{Triggers: httpTrigger}}, want: deployers.Keda, wantScaler: fn.ScalerTypeHTTP, wantTriggers: httpTrigger, wantNote: true},
+		// The note is printed only once the function is known to be valid.
+		{name: "none chosen, invalid --domain: no note", args: []string{"--domain", "not_a_domain"}, wantErr: "domain"},
+		{name: "none chosen, invalid --pvc-size: no note", args: []string{"--pvc-size", "bogus"}, wantErr: "PVC size"},
+		{name: "none chosen, invalid func.yaml: no note", scale: minMax(5, 3), wantErr: "scale.max must be >= scale.min"},
+		{name: "--deployer knative: rejected", args: []string{"--deployer", deployers.Knative}, want: deployers.Knative, wantErr: rejected},
+		{name: "FUNC_DEPLOYER knative: rejected", env: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "func.yaml deployer knative: rejected", requested: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "deployed with knative: rejected", deployed: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "global config knative: rejected", global: deployers.Knative, want: deployers.Knative, wantErr: rejected},
+		{name: "--deployer keda: http trigger, as before", args: []string{"--deployer", deployers.Keda}, want: deployers.Keda, wantScaler: fn.ScalerTypeHTTP},
+		{name: "--deployer raw", args: []string{"--deployer", deployers.Kubernetes}, want: deployers.Kubernetes},
+		{name: "global config raw", global: deployers.Kubernetes, want: deployers.Kubernetes},
+		{name: "no run.kafka, none chosen: the static default", noKafka: true, want: deployers.Default},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			if tt.env != "" {
+				t.Setenv("FUNC_DEPLOYER", tt.env)
+			}
+			if tt.global != "" {
+				if err := config.CreatePaths(); err != nil {
+					t.Fatal(err)
+				}
+				if err := (config.Global{Deployer: tt.global}).Write(config.File()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.noKafka {
+				if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root, Registry: TestRegistry}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				kafkaFunction(t, root, tt.requested, tt.deployed, tt.scale)
+			}
+
+			// Record the deployer the function arrives with. The client
+			// deploys knative with the knative deployer, which rejects
+			// run.kafka before reaching a cluster, so the real one stands in
+			// for it here. This does not exercise how the client picks the
+			// deployer by name (NewTestClient ignores that), only the name
+			// the function asks for.
+			var got string
+			deployer := mock.NewDeployer()
+			mockDeploy := deployer.DeployFn
+			deployer.DeployFn = func(ctx context.Context, f fn.Function) (fn.DeploymentResult, error) {
+				got = f.Deployer
+				if f.Deployer == deployers.Knative && f.Run.Kafka != nil {
+					return knative.NewDeployer().Deploy(ctx, f)
+				}
+				return mockDeploy(ctx, f)
+			}
+
+			var out bytes.Buffer
+			cmd := NewDeployCmd(NewTestClient(fn.WithDeployer(deployer)))
+			cmd.SetOut(&out)
+			cmd.SetArgs(append([]string{"--namespace", "myns"}, tt.args...))
+			err := cmd.Execute()
+
+			if got != tt.want {
+				t.Fatalf("expected the %q deployer, got %q (err: %v)", tt.want, got, err)
+			}
+			if noted := strings.Contains(out.String(), kafkaDefaultNote); noted != tt.wantNote {
+				t.Fatalf("expected the keda default announced: %v, got output:\n%s", tt.wantNote, out.String())
+			}
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("expected an error containing %q, got: %v", tt.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Persisted, so a redeploy keeps it.
+			loaded, err := fn.NewFunction(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if loaded.Deployer != tt.want || loaded.Deploy.Deployer != tt.want {
+				t.Fatalf("expected %q persisted as deployer and deploy.deployer, got %q and %q", tt.want, loaded.Deployer, loaded.Deploy.Deployer)
+			}
+			if loaded.Deploy.ScalerType != tt.wantScaler {
+				t.Fatalf("expected scaler type %q, got %q", tt.wantScaler, loaded.Deploy.ScalerType)
+			}
+			var triggers []fn.KEDATrigger
+			if loaded.Scale != nil && loaded.Scale.KEDA != nil {
+				triggers = loaded.Scale.KEDA.Triggers
+			}
+			if !reflect.DeepEqual(triggers, tt.wantTriggers) {
+				t.Fatalf("expected scale.keda.triggers %+v, got %+v", tt.wantTriggers, triggers)
+			}
+			if tt.scale != nil && (!reflect.DeepEqual(loaded.Scale.Min, tt.scale.Min) || !reflect.DeepEqual(loaded.Scale.Max, tt.scale.Max)) {
+				t.Fatalf("expected scale.min and max kept as %v and %v, got %v and %v", tt.scale.Min, tt.scale.Max, loaded.Scale.Min, loaded.Scale.Max)
+			}
+		})
+	}
+}
+
+// TestDeploy_KafkaDefaultDeployerRedeploy ensures a function deployed with
+// keda by default is redeployed with it, as written to func.yaml, without the
+// note.
+func TestDeploy_KafkaDefaultDeployerRedeploy(t *testing.T) {
+	root := FromTempDirectory(t)
+	kafkaFunction(t, root, "", "", nil)
+
+	for i, wantNote := range []bool{true, false} {
+		var out bytes.Buffer
+		cmd := NewDeployCmd(NewTestClient(fn.WithDeployer(mock.NewDeployer())))
+		cmd.SetOut(&out)
+		cmd.SetArgs([]string{"--namespace", "myns"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("deploy %d: %v", i+1, err)
+		}
+		if noted := strings.Contains(out.String(), kafkaDefaultNote); noted != wantNote {
+			t.Fatalf("deploy %d: expected the keda default announced: %v, got output:\n%s", i+1, wantNote, out.String())
+		}
+		f, err := fn.NewFunction(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.Deploy.Deployer != deployers.Keda || f.Deploy.ScalerType != fn.ScalerTypeKafka {
+			t.Fatalf("deploy %d: expected keda with a kafka scaler, got %q with %q", i+1, f.Deploy.Deployer, f.Deploy.ScalerType)
+		}
+	}
+}
+
+// TestDeploy_KafkaDefaultDeployerRemote ensures a remote deploy chooses keda
+// for a function consuming Kafka only when the cluster deploys the func.yaml
+// the deploy writes: the one uploaded from the local function. From a source
+// repository, the cluster deploys the repository's func.yaml, so nothing is
+// chosen for it, and nothing is announced.
+func TestDeploy_KafkaDefaultDeployerRemote(t *testing.T) {
+	const kafkaYAML = "invoke: cloudevent\nrun:\n  kafka:\n    brokers: kafka:9092\n    topic: orders\n    consumerGroup: orders\n"
+
+	for _, tt := range []struct {
+		name        string
+		sourceURL   string // build.source.url of the local function
+		byReference bool   // deploy the repository's function with --source
+		want        string // deployer the pipeline is asked to deploy with
+		wantKEDA    bool   // whether the pipeline gets a scale.keda block
+		wantNote    bool
+	}{
+		{name: "local sources uploaded", want: deployers.Keda, wantKEDA: true, wantNote: true},
+		{name: "build.source.url", sourceURL: "https://example.com/fn.git", want: deployers.Default},
+		{name: "by reference", byReference: true, want: ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			args := []string{"--remote"}
+			if tt.byReference {
+				url, _ := ServeGitRepository(t, map[string]map[string]string{
+					"main": {"func.yaml": funcYAML("remote-fn", kafkaYAML)},
+				})
+				args = append(args, "--source="+url)
+			} else {
+				kafkaFunction(t, root, "", "", nil)
+				if tt.sourceURL != "" {
+					f, err := fn.NewFunction(root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					f.Build.Source.URL = tt.sourceURL
+					if err = f.Write(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				args = append(args, "--namespace", "myns")
+			}
+
+			pipeliner := mock.NewPipelinesProvider()
+			var deployed fn.Function
+			run := pipeliner.RunFn
+			pipeliner.RunFn = func(f fn.Function) (string, fn.Function, error) {
+				deployed = f
+				return run(f)
+			}
+
+			var out bytes.Buffer
+			cmd := NewDeployCmd(NewTestClient(fn.WithPipelinesProvider(pipeliner), fn.WithRegistry(TestRegistry)))
+			cmd.SetOut(&out)
+			cmd.SetArgs(args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+
+			if !pipeliner.RunInvoked {
+				t.Fatal("pipeline was not invoked")
+			}
+			if deployed.Deployer != tt.want {
+				t.Fatalf("expected the pipeline to deploy with %q, got %q", tt.want, deployed.Deployer)
+			}
+			if hasKEDA := deployed.Scale != nil && deployed.Scale.KEDA != nil; hasKEDA != tt.wantKEDA {
+				t.Fatalf("expected the pipeline to get a scale.keda block: %v, got %+v", tt.wantKEDA, deployed.Scale)
+			}
+			if noted := strings.Contains(out.String(), kafkaDefaultNote); noted != tt.wantNote {
+				t.Fatalf("expected the keda default announced: %v, got output:\n%s", tt.wantNote, out.String())
 			}
 		})
 	}

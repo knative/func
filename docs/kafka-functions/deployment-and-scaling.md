@@ -20,11 +20,22 @@ this page is about behavior and trade-offs.
 
 `run.kafka` is **not** supported on the `knative` deployer: a Knative Service
 scales on HTTP traffic, which has nothing to do with Kafka lag, so deploying there
-would produce a function that never reliably receives records. The knative
+would produce a function that never reliably receives records. A chosen `knative`
 deployer rejects `run.kafka` at deploy time and tells you to switch to `keda`.
 
-Select the deployer in `func.yaml` (`deployer: keda`) or per command
-(`func deploy --deployer keda`, or `FUNC_DEPLOYER=keda`).
+If you choose no deployer, `func deploy` uses `keda` instead of the usual
+`knative` default and, unless `scale.keda` is set, adds a `kafka` trigger so the
+function scales on consumer lag (see
+[Consumer-lag autoscaling](#consumer-lag-autoscaling)). It says so when it does,
+and writes `deployer: keda` and the trigger to `func.yaml`. Every deploy writes the
+deployer it used, so a function deployed with `knative` before you added
+`run.kafka` keeps `knative` and is rejected: set `deployer: keda` yourself, after
+`func delete` if it is still deployed. The default also does not apply to a remote
+build from a source repository (`--remote` with `build.source.url`, or `--source`):
+the cluster deploys the repository's `func.yaml`, so choose the deployer there.
+
+Choose the deployer in `func.yaml` (`deployer: keda`), per command
+(`func deploy --deployer keda`, or `FUNC_DEPLOYER=keda`), or in the global config.
 
 ## What gets deployed
 

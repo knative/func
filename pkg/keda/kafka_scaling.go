@@ -65,11 +65,10 @@ func validateKafkaResourceNames(name string, needAuth bool) error {
 }
 
 // triggers returns the function's explicitly configured KEDA triggers, or a
-// plain http trigger when none are configured at all. This only matters for
-// callers of Deploy that bypass fn.Function.Validate (which requires
-// deployer: keda to declare triggers explicitly) -- e.g. tests and other
-// direct API consumers. It never infers a kafka trigger: that decision is
-// never made silently, on any path.
+// plain http trigger when none are configured at all. The keda deployer never
+// infers a kafka trigger from run.kafka. func deploy adds one to func.yaml, and
+// says so, only when it picks the keda deployer itself for a function with
+// run.kafka and no scale.keda (defaultKafkaDeployer in cmd/deploy.go).
 func triggers(f fn.Function) []fn.KEDATrigger {
 	if f.Scale != nil && f.Scale.KEDA != nil {
 		return f.Scale.KEDA.Triggers
