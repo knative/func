@@ -37,6 +37,11 @@ cluster.
 ❯ func build
 ```
 
+On Windows, the build links to the function's source with a symlink, which
+needs Developer Mode or an administrator prompt. Without either, `func` copies
+the source into the build directory instead. Running `func` in the Windows
+Subsystem for Linux (WSL) avoids this and gives a better experience overall.
+
 After the function has been built, it can be run locally.
 
 ```
