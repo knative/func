@@ -192,6 +192,14 @@ func newCreateConfig(cmd *cobra.Command, args []string, newClient ClientFactory)
 		return cfg, err
 	}
 
+	if cmd.Flags().Changed("path") && len(args) > 0 {
+		return cfg, errors.New("cannot specify both --path and a positional argument")
+	}
+
+	if len(args) > 1 {
+		return cfg, fmt.Errorf("accepts at most 1 positional argument [path], received %d", len(args))
+	}
+
 	pathFlag = viper.GetString("path")
 
 	// Default to empty string which deriveNameAndAbsolutePathFromPath
@@ -227,8 +235,8 @@ func newCreateConfig(cmd *cobra.Command, args []string, newClient ClientFactory)
 		Name:       dirName, // TODO: refactor to be git-like
 		Path:       absolutePath,
 		Repository: viper.GetString("repository"),
-		Runtime:    viper.GetString("language"), // users refer to it is language
-		Template:   viper.GetString("template"),
+		Runtime:    strings.ToLower(strings.TrimSpace(viper.GetString("language"))), // users refer to it is language
+		Template:   strings.ToLower(strings.TrimSpace(viper.GetString("template"))),
 		Confirm:    viper.GetBool("confirm"),
 		Verbose:    viper.GetBool("verbose"),
 	}
@@ -341,7 +349,7 @@ func isValidRuntime(client *fn.Client, runtime string) bool {
 		return false
 	}
 	for _, v := range runtimes {
-		if v == runtime {
+		if strings.EqualFold(v, runtime) {
 			return true
 		}
 	}
@@ -359,7 +367,7 @@ func isValidTemplate(client *fn.Client, runtime, template string) bool {
 		return false
 	}
 	for _, v := range templates {
-		if v == template {
+		if strings.EqualFold(v, template) {
 			return true
 		}
 	}
