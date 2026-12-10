@@ -2696,6 +2696,25 @@ func TestFingerprint_FuncIgnoreComments(t *testing.T) {
 	}
 }
 
+// TestIsIgnored_PatternWithSlash ensures .funcignore patterns, which use
+// forward slashes, match paths given with the OS separator.
+func TestIsIgnored_PatternWithSlash(t *testing.T) {
+	tests := []struct {
+		pattern string
+		path    string
+		want    bool
+	}{
+		{"docs/*.md", filepath.Join("docs", "notes.md"), true},
+		{"src/generated", filepath.Join("src", "generated"), true},
+		{"docs/*.md", filepath.Join("other", "notes.md"), false},
+	}
+	for _, tt := range tests {
+		if got := fn.IsIgnored(tt.path, []string{tt.pattern}); got != tt.want {
+			t.Errorf("IsIgnored(%q, %q) = %v, want %v", tt.path, tt.pattern, got, tt.want)
+		}
+	}
+}
+
 // TestClient_DeployRemoves ensures that the Remover is invoked when a
 // function is moved to a new namespace.
 // specifically: deploy to 'nsone' -> simulate change of namespace with change to
