@@ -1,6 +1,12 @@
 package git
 
-import "testing"
+import (
+	"context"
+	"net/url"
+	"testing"
+
+	"knative.dev/func/pkg/git/gitlab"
+)
 
 func TestGetRepoOwnerFromGHURL(t *testing.T) {
 	tests := []struct {
@@ -27,6 +33,27 @@ func TestGetRepoOwnerFromGHURL(t *testing.T) {
 		{
 			name:      "correct with capital letters",
 			url:       "https://gh/FOO/bar",
+			wantOwner: "foo",
+			wantName:  "bar",
+			wantErr:   false,
+		},
+		{
+			name:      "GitHub SCP SSH url",
+			url:       "git@github.com:foo/bar.git",
+			wantOwner: "foo",
+			wantName:  "bar",
+			wantErr:   false,
+		},
+		{
+			name:      "GitLab SCP SSH url with uppercase",
+			url:       "git@gitlab.com:FOO/bar.git",
+			wantOwner: "foo",
+			wantName:  "bar",
+			wantErr:   false,
+		},
+		{
+			name:      "SSH scheme url with port",
+			url:       "ssh://git@gitlab.com:2222/foo/bar.git",
 			wantOwner: "foo",
 			wantName:  "bar",
 			wantErr:   false,
@@ -146,6 +173,132 @@ func TestGitProviderName(t *testing.T) {
 			}
 			if gotProvider != tt.wantProvider {
 				t.Errorf("ProviderGitProviderName() gotProvider = %v, wantProvider %v", gotProvider, tt.wantProvider)
+			}
+		})
+	}
+}
+
+type mockProviderClient struct {
+	owner   string
+	repo    string
+	payload string
+	secret  string
+}
+
+func (m *mockProviderClient) CreateWebHook(_ context.Context, repoOwner, repoName, payloadURL, webhookSecret string) error {
+	m.owner = repoOwner
+	m.repo = repoName
+	m.payload = payloadURL
+	m.secret = webhookSecret
+	return nil
+}
+
+func TestCreateWebHook_URLFormats(t *testing.T) {
+	tests := []struct {
+		name              string
+		repoURL           string
+		wantProvider      string
+		wantGitLabBaseURL string
+		wantOwner         string
+		wantRepo          string
+		wantErr           bool
+	}{
+		{
+			name:         "GitHub HTTPS",
+			repoURL:      "https://github.com/foo/bar.git",
+			wantProvider: GitHubProvider,
+			wantOwner:    "foo",
+			wantRepo:     "bar",
+		},
+		{
+			name:         "GitHub SCP SSH",
+			repoURL:      "git@github.com:foo/bar.git",
+			wantProvider: GitHubProvider,
+			wantOwner:    "foo",
+			wantRepo:     "bar",
+		},
+		{
+			name:         "GitHub SSH scheme",
+			repoURL:      "ssh://git@github.com/foo/bar.git",
+			wantProvider: GitHubProvider,
+			wantOwner:    "foo",
+			wantRepo:     "bar",
+		},
+		{
+			name:              "GitLab HTTPS",
+			repoURL:           "https://gitlab.com/foo/bar.git",
+			wantProvider:      GitLabProvider,
+			wantGitLabBaseURL: "https://gitlab.com",
+			wantOwner:         "foo",
+			wantRepo:          "bar",
+		},
+		{
+			name:              "GitLab HTTP with custom port",
+			repoURL:           "http://gitlab.local:8080/foo/bar.git",
+			wantProvider:      GitLabProvider,
+			wantGitLabBaseURL: "http://gitlab.local:8080",
+			wantOwner:         "foo",
+			wantRepo:          "bar",
+		},
+		{
+			name:              "GitLab SCP SSH",
+			repoURL:           "git@gitlab.com:foo/bar.git",
+			wantProvider:      GitLabProvider,
+			wantGitLabBaseURL: "https://gitlab.com",
+			wantOwner:         "foo",
+			wantRepo:          "bar",
+		},
+		{
+			name:              "GitLab SSH scheme with custom SSH port",
+			repoURL:           "ssh://git@gitlab.example.com:2222/foo/bar.git",
+			wantProvider:      GitLabProvider,
+			wantGitLabBaseURL: "https://gitlab.example.com",
+			wantOwner:         "foo",
+			wantRepo:          "bar",
+		},
+		{
+			name:    "Unsupported provider",
+			repoURL: "https://example.com/foo/bar.git",
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orig := newProviderClient
+			t.Cleanup(func() { newProviderClient = orig })
+
+			var gotProvider string
+			var gotGitLabBaseURL string
+			mockCli := &mockProviderClient{}
+
+			newProviderClient = func(providerName string, parsedURL *url.URL, personalAccessToken string) providerClient {
+				gotProvider = providerName
+				realCli := orig(providerName, parsedURL, personalAccessToken)
+				if gl, ok := realCli.(gitlab.Client); ok {
+					gotGitLabBaseURL = gl.BaseURL
+				}
+				return mockCli
+			}
+
+			err := CreateWebHook(context.Background(), tt.repoURL, "https://pac.example.com", "secret", "token")
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("CreateWebHook() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if gotProvider != tt.wantProvider {
+				t.Errorf("provider = %q, want %q", gotProvider, tt.wantProvider)
+			}
+			if gotGitLabBaseURL != tt.wantGitLabBaseURL {
+				t.Errorf("gitlab BaseURL = %q, want %q", gotGitLabBaseURL, tt.wantGitLabBaseURL)
+			}
+			if mockCli.owner != tt.wantOwner || mockCli.repo != tt.wantRepo {
+				t.Errorf("owner/repo = %q/%q, want %q/%q", mockCli.owner, mockCli.repo, tt.wantOwner, tt.wantRepo)
+			}
+			if mockCli.payload != "https://pac.example.com" || mockCli.secret != "secret" {
+				t.Errorf("payload/secret = %q/%q", mockCli.payload, mockCli.secret)
 			}
 		})
 	}
