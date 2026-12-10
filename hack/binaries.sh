@@ -1,4 +1,4 @@
-#//usr/bin/env bash
+#!/usr/bin/env bash
 
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -98,28 +98,32 @@ warn_architecture() {
 
 install_kubectl() {
     echo '=== kubectl'
-    curl -sSLo "${bin}"/kubectl "https://dl.k8s.io/v${kubectl_version}/bin/${OS}/${ARCH}/kubectl"
-    chmod +x "${bin}"/kubectl
+    # Download to a .tmp file, then move it in place: a download that fails
+    # stops the script and leaves the installed binary as it was.
+    fetch "https://dl.k8s.io/v${kubectl_version}/bin/${OS}/${ARCH}/kubectl" > "${bin}"/kubectl.tmp
+    chmod +x "${bin}"/kubectl.tmp
+    mv "${bin}"/kubectl.tmp "${bin}"/kubectl
     "${bin}"/kubectl version --client=true
 }
 
 install_kind() {
     echo '=== kind'
-    curl -sSLo "${bin}"/kind "https://github.com/kubernetes-sigs/kind/releases/download/v$kind_version/kind-${OS}-${ARCH}"
-    chmod +x "${bin}"/kind
+    fetch "https://github.com/kubernetes-sigs/kind/releases/download/v$kind_version/kind-${OS}-${ARCH}" > "${bin}"/kind.tmp
+    chmod +x "${bin}"/kind.tmp
+    mv "${bin}"/kind.tmp "${bin}"/kind
     "${bin}"/kind version
 }
 
 install_dapr() {
     echo '=== dapr'
-    curl -sSL "https://github.com/dapr/cli/releases/download/v$dapr_version/dapr_${OS}_${ARCH}.tar.gz" | \
+    fetch "https://github.com/dapr/cli/releases/download/v$dapr_version/dapr_${OS}_${ARCH}.tar.gz" | \
       tar fxz - -C "${bin}" dapr
     "${bin}"/dapr version
 }
 
 install_helm() {
   echo '=== helm'
-    curl -sSL "https://get.helm.sh/helm-v$helm_version-${OS}-${ARCH}.tar.gz" | \
+    fetch "https://get.helm.sh/helm-v$helm_version-${OS}-${ARCH}.tar.gz" | \
       tar fxz - -C "${bin}" "${OS}-${ARCH}/helm"
     mv "${bin}/${OS}-${ARCH}"/helm "${bin}" && rmdir "${bin}/${OS}-${ARCH}"
     "${bin}"/helm version
@@ -127,15 +131,16 @@ install_helm() {
 
 install_stern() {
   echo '=== stern'
-  curl -sSL "https://github.com/stern/stern/releases/download/v${stern_version}/stern_${stern_version}_${OS}_${ARCH}.tar.gz" | \
+  fetch "https://github.com/stern/stern/releases/download/v${stern_version}/stern_${stern_version}_${OS}_${ARCH}.tar.gz" | \
     tar fxz - -C "${bin}" stern
   "${bin}"/stern -v
 }
 
 install_kn() {
   echo '=== kn'
-  curl -sSLo "${bin}"/kn "https://github.com/knative/client/releases/download/knative-v${kn_version}/kn-${OS}-${ARCH}"
-  chmod +x "${bin}"/kn
+  fetch "https://github.com/knative/client/releases/download/knative-v${kn_version}/kn-${OS}-${ARCH}" > "${bin}"/kn.tmp
+  chmod +x "${bin}"/kn.tmp
+  mv "${bin}"/kn.tmp "${bin}"/kn
   "${bin}"/kn version
 }
 
@@ -147,8 +152,9 @@ install_jq() {
   else
     JQ_OS="linux"
   fi
-  curl -sSLo "${bin}"/jq "https://github.com/jqlang/jq/releases/download/jq-${jq_version}/jq-${JQ_OS}-${ARCH}"
-  chmod +x "${bin}"/jq
+  fetch "https://github.com/jqlang/jq/releases/download/jq-${jq_version}/jq-${JQ_OS}-${ARCH}" > "${bin}"/jq.tmp
+  chmod +x "${bin}"/jq.tmp
+  mv "${bin}"/jq.tmp "${bin}"/jq
   "${bin}"/jq --version
 }
 
@@ -172,7 +178,7 @@ install_act() {
     ACT_ARCH="$ARCH"
   fi
 
-  curl -sSL "https://github.com/nektos/act/releases/download/v${act_version}/act_${ACT_OS}_${ACT_ARCH}.tar.gz" | \
+  fetch "https://github.com/nektos/act/releases/download/v${act_version}/act_${ACT_OS}_${ACT_ARCH}.tar.gz" | \
     tar fxz - -C "${bin}" act
   "${bin}"/act --version
 }
