@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -552,18 +553,58 @@ func TestDelete_InvalidFunctionName(t *testing.T) {
 	}
 }
 
-// TestDelete_RejectsAdditionalArguments ensures an extra positional argument
-// is rejected before the remover is invoked.
-func TestDelete_RejectsAdditionalArguments(t *testing.T) {
+func TestDelete_MultipleNames(t *testing.T) {
+	var removed []string
+	remover := mock.NewRemover()
+	remover.RemoveFn = func(name, namespace string) error {
+		if namespace != "apps" {
+			t.Errorf("expected namespace apps for %s, got %q", name, namespace)
+		}
+		removed = append(removed, name)
+		return nil
+	}
+
+	cmd := NewDeleteCmd(NewTestClient(fn.WithRemovers(remover)))
+	cmd.SetArgs([]string{"foo", "bar", "foo", "--namespace", "apps"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"foo", "bar"}; !slices.Equal(removed, want) {
+		t.Errorf("removed %v, want %v", removed, want)
+	}
+}
+
+func TestDelete_InvalidSecondName(t *testing.T) {
 	remover := mock.NewRemover()
 	cmd := NewDeleteCmd(NewTestClient(fn.WithRemovers(remover)))
-	cmd.SetArgs([]string{"myfunc", "unexpected"})
-
-	err := cmd.Execute()
-	if err == nil {
-		t.Fatal("expected an error for an extra argument")
+	cmd.SetArgs([]string{"foo", "invalid_name"})
+	if err := cmd.Execute(); err == nil {
+		t.Error("expected an error for the invalid second name")
 	}
 	if remover.RemoveInvoked {
-		t.Fatal("delete was attempted despite the extra argument")
+		t.Error("removal started before all names were validated")
+	}
+}
+
+func TestDelete_ContinuesAfterFailure(t *testing.T) {
+	var removed []string
+	failure := errors.New("permission denied")
+	remover := mock.NewRemover()
+	remover.RemoveFn = func(name, _ string) error {
+		removed = append(removed, name)
+		if name == "foo" {
+			return failure
+		}
+		return nil
+	}
+
+	cmd := NewDeleteCmd(NewTestClient(fn.WithRemovers(remover)))
+	cmd.SetArgs([]string{"foo", "bar", "--namespace", "apps"})
+	err := cmd.Execute()
+	if !errors.Is(err, failure) || !strings.Contains(err.Error(), "foo") {
+		t.Errorf("expected an error identifying foo, got %v", err)
+	}
+	if want := []string{"foo", "bar"}; !slices.Equal(removed, want) {
+		t.Errorf("attempted %v, want %v", removed, want)
 	}
 }

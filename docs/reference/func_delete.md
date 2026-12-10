@@ -1,21 +1,21 @@
 ## func delete
 
-Undeploy a function
+Undeploy one or more functions
 
 ### Synopsis
 
-Undeploy a function
+Undeploy one or more functions
 
-This command undeploys a function from the cluster. By default the function from
-the project in the current directory is undeployed. Alternatively either the name
-of the function can be given as argument or the project path provided with --path.
+With no names, undeploy the function in the current directory or at --path.
+To undeploy functions by name, specify one or more names in the same namespace.
+If a deletion fails, the command tries the remaining names and reports the failures.
 
 No local files are deleted. When undeploying by project (not by name), on success
 the local func.yaml is updated to reflect that the function is no longer deployed.
 
 
 ```
-func delete <name>
+func delete [name...]
 ```
 
 ### Examples
@@ -27,6 +27,9 @@ func delete
 
 # Undeploy the function 'myfunc' in namespace 'apps'
 func delete myfunc --namespace apps
+
+# Undeploy two functions in the same namespace
+func delete foo bar
 
 ```
 
