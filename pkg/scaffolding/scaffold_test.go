@@ -106,6 +106,13 @@ func New() *F { return nil }
 	}
 
 	// Assert there exists a symbolic link to the source code
+	fi, err := os.Lstat(filepath.Join(out, "f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		t.Skip("symlinks cannot be created on this host; see TestWrite_SymlinkFallback")
+	}
 	root, err = filepath.EvalSymlinks(root) // dereference any current symlinks
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +125,56 @@ func New() *F { return nil }
 		t.Fatalf("scaffolding symlink should be:\n%v\n But got target:\n%v", root, target)
 	}
 
+}
+
+// TestWrite_SymlinkFallback ensures that the function source is copied to
+// 'f' when the symlink cannot be created, as on Windows without Developer
+// Mode, leaving out .func and the output directory.
+func TestWrite_SymlinkFallback(t *testing.T) {
+	symlink = func(string, string) error { return errors.New("symlink not permitted") }
+	defer func() { symlink = os.Symlink }()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := filesystem.NewOsFilesystem(filepath.Join(cwd, "testdata", "testwrite"))
+
+	root, done := Mktemp(t)
+	defer done()
+
+	impl := `
+package f
+
+type F struct{}
+
+func New() *F { return nil }
+`
+	if err = os.WriteFile(filepath.Join(root, "f.go"), []byte(impl), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, "go.mod"), []byte("module foo"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Join(root, ".func"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(root, "out")
+	if err = Write(out, root, "go", "", fs); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"f.go", "go.mod"} {
+		if _, err = os.Stat(filepath.Join(out, "f", name)); err != nil {
+			t.Fatalf("expected %v to be copied to f: %v", name, err)
+		}
+	}
+	for _, name := range []string{".func", "out"} {
+		if _, err = os.Stat(filepath.Join(out, "f", name)); !os.IsNotExist(err) {
+			t.Fatalf("expected %v not to be copied to f, got err %v", name, err)
+		}
+	}
 }
 
 // TestWrite_ScaffoldingNotFound ensures that a typed error is returned

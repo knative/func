@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 
 	"golang.org/x/mod/modfile"
@@ -53,8 +54,11 @@ func Write(out, src, runtime, invoke string, fs filesystem.Filesystem) (err erro
 		return ErrScaffoldingNotFound
 	}
 
-	// Copy from d -> out from the filesystem
-	if err := filesystem.CopyFromFS(d, out, fs); err != nil {
+	// Copy from d -> out from the filesystem. The scaffolding's 'f' link is
+	// skipped, as it is replaced below and may not be creatable here.
+	fl := path.Join(d, "f")
+	sfs := filesystem.NewMaskingFS(func(p string) bool { return p == fl }, fs)
+	if err := filesystem.CopyFromFS(d, out, sfs); err != nil {
 		return ScaffoldingError{"filesystem copy failed", err}
 	}
 
@@ -73,18 +77,35 @@ func Write(out, src, runtime, invoke string, fs filesystem.Filesystem) (err erro
 		return ScaffoldingError{"certs copy failed", err}
 	}
 
-	// Replace the 'f' link of the scaffolding (which is now incorrect) to
-	// link to the function's root.
+	// Link 'f' of the scaffolding to the function's root.
 	rel, err := filepath.Rel(out, src)
 	if err != nil {
 		return ScaffoldingError{"error determining relative path to function source", err}
 	}
 	link := filepath.Join(out, "f")
 	_ = os.Remove(link)
-	if err = os.Symlink(rel, link); err != nil {
-		return fmt.Errorf("error linking scaffolding to source %w", err)
+	if err = symlink(rel, link); err != nil {
+		// Creating a symlink needs Developer Mode or administrator rights on
+		// Windows. Copy the function source instead.
+		if cerr := copySource(src, out, link); cerr != nil {
+			return fmt.Errorf("error linking scaffolding to source: %w (copying it instead failed: %v)", err, cerr)
+		}
 	}
-	return
+	return nil
+}
+
+// symlink is os.Symlink, replaceable in tests.
+var symlink = os.Symlink
+
+// copySource copies the function source at src to dest, without the .func
+// directory and the scaffolding output directory out.
+func copySource(src, out, dest string) error {
+	skip := map[string]bool{".func": true}
+	if r, err := filepath.Rel(src, out); err == nil && filepath.IsLocal(r) {
+		skip[filepath.ToSlash(r)] = true
+	}
+	fs := filesystem.NewMaskingFS(func(p string) bool { return skip[p] }, filesystem.NewOsFilesystem(src))
+	return filesystem.CopyFromFS(".", dest, fs)
 }
 
 // detectSignature returns the Signature of the source code at the given
