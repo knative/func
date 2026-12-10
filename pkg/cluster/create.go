@@ -95,6 +95,9 @@ func allocateCluster(ctx context.Context, cfg ClusterConfig, out io.Writer) (err
 	if cfg.Keda {
 		fmt.Fprintln(out, "keda: Keda")
 	}
+	if cfg.Kafka {
+		fmt.Fprintln(out, "kfk:  Kafka (Strimzi)")
+	}
 	fmt.Fprintln(out)
 
 	g, gctx := errgroup.WithContext(ctx)
@@ -161,6 +164,18 @@ func allocateCluster(ctx context.Context, cfg ClusterConfig, out io.Writer) (err
 				return fmt.Errorf("keda: %w", err)
 			}
 			return installKedaHTTPAddon(gctx, cfg, w)
+		})
+	}
+
+	// kfk: kafka (strimzi operator -> broker, topic, user)
+	if cfg.Kafka {
+		g.Go(func() error {
+			w := newPrefixedWriter(out, "kfk  ")
+			defer w.Flush()
+			if err := installKafka(gctx, cfg, w); err != nil {
+				return fmt.Errorf("kafka: %w", err)
+			}
+			return nil
 		})
 	}
 
