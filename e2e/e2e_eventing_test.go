@@ -25,9 +25,13 @@ import (
 //
 // A function subscribed to a Kafka topic with run.kafka receives each record
 // as a CloudEvent over HTTP from the Kafka runtime sidecar, which the keda
-// deployer runs next to it. The sidecar is the same whatever the function's
-// language, so these tests use Go functions only: the matrix tests confirm
-// that every language's cloudevents template handles a CloudEvent request.
+// deployer runs next to it. These tests check what func sets up for this,
+// which is the same whatever the function's language: the sidecar with its
+// Kafka settings and their Secret references, the CA volume and the KEDA
+// trigger. So they use Go functions only. Whether a function accepts the
+// event the sidecar makes of a plain record, with the record's bytes as
+// application/octet-stream data, depends on its language: the Kafka
+// integration tests in pkg/keda cover Python and Quarkus.
 //
 // They need the Kafka broker and KEDA which hack/cluster.sh installs with
 // FUNC_CLUSTER_KAFKA=true, and run only with FUNC_E2E_EVENTING=true (see
@@ -137,19 +141,22 @@ func TestEventing_KafkaReceive(t *testing.T) {
 	broker.produce(t, token)
 
 	// The cloudevents template prints each event it receives, data included.
+	// A failed func logs is retried until the deadline, as an API call can
+	// fail for a moment.
 	var out []byte
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		if out, err = newCmdOutput(t, "logs").CombinedOutput(); err != nil {
-			t.Fatalf("logs error. %v\n%s", err, out)
-		}
-		if bytes.Contains(out, []byte(token)) {
+		out, err = newCmdOutput(t, "logs").CombinedOutput()
+		if err == nil && bytes.Contains(out, []byte(token)) {
 			break
+		}
+		if err != nil {
+			t.Logf("logs error, retrying. %v\n%s", err, out)
 		}
 		if time.Now().After(deadline) {
 			sidecar, _ := newCmdOutput(t, "logs", "--container", k8s.KafkaSidecarName).CombinedOutput()
-			t.Fatalf("expected the function to receive the record %q. Function logs:\n%s\nKafka runtime logs:\n%s",
-				token, out, sidecar)
+			t.Fatalf("expected the function to receive the record %q. Last logs error: %v. Function logs:\n%s\nKafka runtime logs:\n%s",
+				token, err, out, sidecar)
 		}
 		time.Sleep(3 * time.Second)
 	}
@@ -211,7 +218,7 @@ func (b *kafkaBroker) produce(t *testing.T, value string) {
 	t.Helper()
 	b.run(t, `echo "$RECORD" | /opt/kafka/bin/kafka-console-producer.sh `+
 		`--bootstrap-server `+strimziBootstrap+` --topic `+strimziTopic+` `+
-		`--producer.config /tmp/client.properties`,
+		`--command-config /tmp/client.properties`,
 		corev1.EnvVar{Name: "RECORD", Value: value})
 }
 
