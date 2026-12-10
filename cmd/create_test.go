@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"errors"
+	"path/filepath"
 	"testing"
 
+	fn "knative.dev/func/pkg/functions"
 	. "knative.dev/func/pkg/testing"
 	"knative.dev/func/pkg/utils"
 )
@@ -97,4 +99,36 @@ func TestCreate_ConfigOptional(t *testing.T) {
 
 	// Not failing is success. Config files or settings beyond what are
 	// automatically written to the given config home are currently optional.
+}
+
+// TestCreate_NameFromCleanPath ensures that the function name comes from the
+// directory that is created, not from the raw path argument.
+func TestCreate_NameFromCleanPath(t *testing.T) {
+	sep := string(filepath.Separator)
+	for _, tc := range []struct {
+		arg string // path passed to create
+		dir string // directory the function is created in
+	}{
+		{"myfunc" + sep + ".", "myfunc"},
+		{"myfunc" + sep + "sub" + sep + "..", "myfunc"},
+		{"sub/myfunc", filepath.Join("sub", "myfunc")}, // "/" on Windows
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			root := FromTempDirectory(t)
+
+			cmd := NewCreateCmd(NewClient)
+			cmd.SetArgs([]string{"--language", "go", tc.arg})
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+
+			f, err := fn.NewFunction(filepath.Join(root, tc.dir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if f.Name != "myfunc" {
+				t.Fatalf("expected name %q, got %q", "myfunc", f.Name)
+			}
+		})
+	}
 }
