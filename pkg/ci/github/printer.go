@@ -19,19 +19,21 @@ GitHub Workflow Configuration
   Manual dispatch:    %s
   Workflow overwrite: %s
 `
-	RequireManyPlainText = `
+	RequireWithLoginPlainText = `
   Required Secrets & Variables:
     %s
     %s
     %s
     %s
+`
+
+	RequireWithoutLoginPlainText = `
+  Required Secrets & Variables:
+    %s
     %s
 `
 
-	RequireOnePlainText = `  Required secret:    %s
-`
-
-	PostExportManyPlainText = `
+	PostExportWithLoginPlainText = `
 GitHub Workflow created at: %s
 
 Create the following Secrets & Variables on github.com:
@@ -39,13 +41,14 @@ Create the following Secrets & Variables on github.com:
   %s
   %s
   %s
-  %s
 `
 
-	PostExportOnePlainText = `
+	PostExportWithoutLoginPlainText = `
 GitHub Workflow created at: %s
 
-Create the following Secret on github.com: %s
+Create the following Secrets & Variables on github.com:
+  %s
+  %s
 `
 )
 
@@ -71,12 +74,11 @@ func PrintConfiguration(cfg WorkflowConfig, runtime string, w io.Writer) error {
 	}
 
 	if cfg.RegistryLogin {
-		if _, err := fmt.Fprintf(w, RequireManyPlainText,
+		if _, err := fmt.Fprintf(w, RequireWithLoginPlainText,
 			secretsPrefix(cfg.KubeconfigSecret),
 			secretsPrefix(cfg.RegistryPassSecret),
 			varsPrefix(cfg.RegistryLoginUrlVar),
 			varsPrefix(cfg.RegistryUserVar),
-			varsPrefix(cfg.RegistryUrlVar),
 		); err != nil {
 			return err
 		}
@@ -84,9 +86,9 @@ func PrintConfiguration(cfg WorkflowConfig, runtime string, w io.Writer) error {
 		return nil
 	}
 
-	if _, err := fmt.Fprintf(w,
-		RequireOnePlainText,
+	if _, err := fmt.Fprintf(w, RequireWithoutLoginPlainText,
 		secretsPrefix(cfg.KubeconfigSecret),
+		varsPrefix(cfg.RegistryUrlVar),
 	); err != nil {
 		return err
 	}
@@ -96,20 +98,20 @@ func PrintConfiguration(cfg WorkflowConfig, runtime string, w io.Writer) error {
 
 func PrintPostExportMessage(opts WorkflowConfig, w io.Writer) error {
 	if opts.RegistryLogin {
-		_, err := fmt.Fprintf(w, PostExportManyPlainText,
+		_, err := fmt.Fprintf(w, PostExportWithLoginPlainText,
 			opts.outputPath(),
 			secretsPrefix(opts.KubeconfigSecret),
 			secretsPrefix(opts.RegistryPassSecret),
 			varsPrefix(opts.RegistryLoginUrlVar),
 			varsPrefix(opts.RegistryUserVar),
-			varsPrefix(opts.RegistryUrlVar),
 		)
 		return err
 	}
 
-	_, err := fmt.Fprintf(w, PostExportOnePlainText,
+	_, err := fmt.Fprintf(w, PostExportWithoutLoginPlainText,
 		opts.outputPath(),
 		secretsPrefix(opts.KubeconfigSecret),
+		varsPrefix(opts.RegistryUrlVar),
 	)
 	return err
 }
