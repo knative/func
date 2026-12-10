@@ -11,6 +11,7 @@ import (
 	slashpath "path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
@@ -71,13 +72,13 @@ func (b pythonBuilder) WriteShared(job buildJob) (layers []imageLayer, err error
 		return
 	}
 
-	pipPath := filepath.Join(".venv", "bin", "pip")
+	venvPython := venvPythonCmd()
 
 	// Upgrade pip
 	if job.verbose {
-		fmt.Printf(".venv/bin/pip install --upgrade pip\n")
+		fmt.Printf("%s -m pip install --upgrade pip\n", venvPython)
 	}
-	cmd = exec.CommandContext(job.ctx, pipPath, "install", "--upgrade", "pip")
+	cmd = exec.CommandContext(job.ctx, venvPython, "-m", "pip", "install", "--upgrade", "pip")
 	cmd.Dir = job.buildDir()
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stdout
@@ -88,9 +89,9 @@ func (b pythonBuilder) WriteShared(job buildJob) (layers []imageLayer, err error
 	// Install Dependencies of the current project into ./lib
 	// In the scaffolding directory.
 	if job.verbose {
-		fmt.Printf(".venv/bin/pip install . --target lib\n")
+		fmt.Printf("%s -m pip install . --target lib\n", venvPython)
 	}
-	cmd = exec.CommandContext(job.ctx, pipPath, "install", ".", "--target", "lib")
+	cmd = exec.CommandContext(job.ctx, venvPython, "-m", "pip", "install", ".", "--target", "lib")
 	cmd.Dir = job.buildDir()
 	cmd.Stderr = os.Stderr
 	cmd.Stdout = os.Stdout
@@ -226,4 +227,13 @@ func pythonCmd() string {
 		return "python3"
 	}
 	return "python"
+}
+
+// venvPythonCmd returns the interpreter of the .venv virtual environment,
+// relative to the build directory.
+func venvPythonCmd() string {
+	if runtime.GOOS == "windows" {
+		return filepath.Join(".venv", "Scripts", "python.exe")
+	}
+	return filepath.Join(".venv", "bin", "python")
 }
