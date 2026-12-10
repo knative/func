@@ -16,6 +16,7 @@ import (
 	"github.com/manifestival/manifestival/fake"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer"
 
@@ -331,8 +332,17 @@ var testData = []struct {
 func Test_createAndApplyPipelineRunTemplate_NoRoot(t *testing.T) {
 	old := manifestivalClient
 	defer func() { manifestivalClient = old }()
+	var run tektonv1.PipelineRun
+	client := fake.New()
+	create := client.Stubs.Create
+	client.Stubs.Create = func(obj *unstructured.Unstructured) error {
+		if obj.GetKind() == "PipelineRun" {
+			return runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &run)
+		}
+		return create(obj)
+	}
 	manifestivalClient = func() (manifestival.Client, error) {
-		return fake.New(), nil
+		return client, nil
 	}
 
 	f := fn.Function{
@@ -352,6 +362,16 @@ func Test_createAndApplyPipelineRunTemplate_NoRoot(t *testing.T) {
 	if err := createAndApplyPipelineRunTemplate(f, "test-ns", nil, ""); err != nil {
 		t.Fatal(err)
 	}
+	for _, param := range run.Spec.Params {
+		if param.Name != "buildEnvs" {
+			continue
+		}
+		if want := "BP_GO_WORKDIR=.func/build"; !slices.Contains(param.Value.ArrayVal, want) {
+			t.Fatalf("expected buildEnvs to contain %q, got %q", want, param.Value.ArrayVal)
+		}
+		return
+	}
+	t.Fatal("buildEnvs param not found in generated PipelineRun")
 }
 
 func Test_createAndApplyPipelineRunTemplate(t *testing.T) {

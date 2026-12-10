@@ -9,10 +9,34 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
+
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 
 	fn "knative.dev/func/pkg/functions"
 )
+
+// TestPythonBuilder_ConfigurePOSIXPaths ensures the image Cmd and PYTHONPATH
+// reference the in-image service directory with POSIX separators. They are
+// interpreted by the Linux container, so they must not follow the host OS.
+func TestPythonBuilder_ConfigurePOSIXPaths(t *testing.T) {
+	job := buildJob{function: fn.Function{Root: t.TempDir()}}
+
+	cf, err := pythonBuilder{}.Configure(job, v1.Platform{}, v1.ConfigFile{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantCmd := []string{"python", "/func/.func/build/service/main.py"}
+	if !slices.Equal(cf.Config.Cmd, wantCmd) {
+		t.Errorf("Cmd = %q, want %q", cf.Config.Cmd, wantCmd)
+	}
+	wantEnv := []string{"PYTHONPATH=/func/.func/build/lib", "LISTEN_ADDRESS=[::]:8080"}
+	if !slices.Equal(cf.Config.Env, wantEnv) {
+		t.Errorf("Env = %q, want %q", cf.Config.Env, wantEnv)
+	}
+}
 
 // TestNewPythonLibTarball_NormalizesModes ensures that the python lib layer
 // tarball is written with portable permissions regardless of the on-disk modes
