@@ -1143,8 +1143,10 @@ func withOpenAddress(ee []fn.Env) []fn.Env {
 // fn.KafkaConnectionEnvs, the mapping shared with local `func run`. These are
 // consumed by the injected Kafka runtime sidecar, not by the function
 // container. A SASL credential given as a {{ secret:name:key }} or
-// {{ configMap:name:key }} reference becomes an env var source. A nil or
-// incomplete Kafka config leaves envVars unchanged.
+// {{ configMap:name:key }} reference becomes an env var source; a
+// {{ env:NAME }} reference resolves to a literal value from the deploy
+// command's environment. A nil or incomplete Kafka config leaves envVars
+// unchanged.
 func AppendKafkaEnvs(envVars []corev1.EnvVar, kafka *fn.KafkaConfig, referencedSecrets, referencedConfigMaps *sets.Set[string]) ([]corev1.EnvVar, error) {
 	for _, e := range fn.KafkaConnectionEnvs(kafka) {
 		if e.Field == "" {
@@ -1376,9 +1378,16 @@ func excludeVolumeMounts(all, exclude []corev1.VolumeMount) []corev1.VolumeMount
 
 func appendKafkaEnvValue(envVars []corev1.EnvVar, name, value string, referencedSecrets, referencedConfigMaps *sets.Set[string]) ([]corev1.EnvVar, error) {
 	if strings.HasPrefix(value, "{{") {
+		if fn.KafkaSASLEnvRefPattern.MatchString(value) {
+			localValue, err := processLocalEnvValue(value)
+			if err != nil {
+				return nil, err
+			}
+			return append(envVars, corev1.EnvVar{Name: name, Value: localValue}), nil
+		}
 		matches := fn.TemplateRefPattern.FindStringSubmatch(value)
 		if matches == nil {
-			return nil, fmt.Errorf("invalid reference format for %s, expected {{ secret:name:key }} or {{ configMap:name:key }}", name)
+			return nil, fmt.Errorf("invalid reference format for %s, expected {{ secret:name:key }}, {{ configMap:name:key }} or {{ env:NAME }}", name)
 		}
 		valueFrom, err := createEnvVarSource(matches[1:4], referencedSecrets, referencedConfigMaps)
 		if err != nil {
