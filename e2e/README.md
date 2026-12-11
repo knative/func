@@ -19,7 +19,7 @@ acceptance criteria for pull requests.
 ## Overview
 
 Tests themselves are separated into categories:  Core, Metadata,
-Remote, Podman, Matrix, and Config CI.
+Remote, Eventing, Podman, Matrix, and Config CI.
 
 Core tests include checking the basic CRUDL operations; Create, Read, Update,
 Delete and List.  Creation is implemented as `func init`, running the function
@@ -36,6 +36,33 @@ labels, volumes, secrets and event subscriptions.
 
 Remote tests confirm features related to building and deploying remotely
 via in-cluster builds, etc.
+
+Eventing tests confirm that a deployed function receives events.  A function
+subscribed to a Kafka topic with `run.kafka` and deployed with the `keda`
+deployer receives each record as a CloudEvent from the Kafka runtime sidecar.
+What func sets up for this (the sidecar with its Kafka settings and their
+Secret references, and the CA volume) is the same for every language, so
+these tests use a Go function.  Whether a function accepts the event the
+sidecar makes of a plain record, with the record's bytes as
+`application/octet-stream` data, depends on its language: the Kafka
+integration tests in `pkg/keda` cover Python and Quarkus.  These tests do not
+check the KEDA trigger, which cannot change the outcome while the function
+keeps one replica: `TestInt_KafkaScaling` in `pkg/keda` checks the
+ScaledObject and TriggerAuthentication.  These tests need
+a cluster with KEDA and the Kafka broker which `cluster.sh` installs when
+`FUNC_CLUSTER_KAFKA=true`, and run with `make test-e2e-eventing` (see
+`FUNC_E2E_EVENTING`).  CI runs them on a slim cluster without Knative
+Serving, created with:
+
+```bash
+FUNC_CLUSTER_KAFKA=true FUNC_CLUSTER_SERVING=false FUNC_CLUSTER_EVENTING=false \
+  FUNC_CLUSTER_DAPR=false FUNC_CLUSTER_TEKTON=false FUNC_CLUSTER_FUNC_OPERATOR=false \
+  ./hack/cluster.sh
+FUNC_E2E_REGISTRY=localhost:5001/func make test-e2e-eventing
+```
+
+Without Knative Serving there is no ingress to the cluster's registry, so
+functions are pushed through its host port, `localhost:5001`.
 
 Podman tests ensure that the Podman container engine is also supported. Note
 that these tests require that 'podman' and 'ssh' are available in your path.
@@ -189,6 +216,11 @@ tests. This is required when `FUNC_E2E_PODMAN` is enabled. Example:
 generated GitHub Actions workflows using `act`. Requires `act` to be
 installed (via `hack/binaries.sh`). Defaults to "false".
 
+`FUNC_E2E_EVENTING`: enables Eventing tests, which deploy a function
+subscribed to the Kafka broker installed by `cluster.sh` with
+`FUNC_CLUSTER_KAFKA=true`. Requires KEDA and that broker on the cluster.
+Set by `make test-e2e-eventing`. Defaults to "false".
+
 `FUNC_CLUSTER_RETRIES`: controls the number of retry attempts for cluster
 allocation. Defaults to "1" (no retries). Set to a higher value (e.g., "5")
 for environments with flaky cluster setup. Used by the cluster.sh script.
@@ -228,6 +260,7 @@ then `go test -tags e2e -run TestCore ./e2e`. Subsets include:
 - TestRemote
 - TestMatrix
 - TestConfigCI
+- TestEventing
 
 ## Cleanup
 
