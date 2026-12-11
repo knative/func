@@ -6,11 +6,11 @@ func CLI embeds one tag of it.
 
 ## Tags
 
-| Tag | Used by |
-| --- | --- |
-| `latest` | CLIs before 2025. Frozen. |
-| `v2` | CLIs up to 1.23. Frozen. |
-| `X.Y` | CLIs `vX.Y.*`. Published from `release-X.Y`, and from `main` while `X.Y` is in development. |
+| Tag      | Used by                                                                                     |
+| -------- | ------------------------------------------------------------------------------------------- |
+| `latest` | CLIs before 2025. Frozen.                                                                   |
+| `v2`     | CLIs up to 1.23. Frozen.                                                                    |
+| `X.Y`    | CLIs `vX.Y.*`. Published from `release-X.Y`, and from `main` while `X.Y` is in development. |
 
 Ideally we would not backport to `release-X.Y` a change that breaks how the CLI
 calls the image: arguments, exit codes, parsed output or shared files.
@@ -50,11 +50,11 @@ through make with the variable below. Make stamps a var only when its variable
 is set, since an empty `-X` clears the default. `func environment` prints the
 values a binary holds, and `func tkn-tasks` the tasks it renders.
 
-| Var | Make variable | Used by |
-| --- | --- | --- |
-| `GitInitImage` | `GIT_INIT_IMG` | `fetch-src` step, both tasks |
-| `BashImage` | `BASH_IMG` | `prepare` and `results` steps, buildpack task |
-| `BuildahImage` | `BUILDAH_IMG` | `build` step, s2i task |
+| Var            | Make variable  | Used by                                       |
+| -------------- | -------------- | --------------------------------------------- |
+| `GitInitImage` | `GIT_INIT_IMG` | `fetch-src` step, both tasks                  |
+| `BashImage`    | `BASH_IMG`     | `prepare` and `results` steps, buildpack task |
+| `BuildahImage` | `BUILDAH_IMG`  | `build` step, s2i task                        |
 
 The `fetch-src` step clones the function's repository with
 `/ko-app/git-init` from `GitInitImage`, as the git-clone StepAction of
