@@ -1537,6 +1537,73 @@ func TestAppendKafkaEnvs_SecretRef(t *testing.T) {
 	}
 }
 
+func TestAppendKafkaEnvs_LocalEnvRef(t *testing.T) {
+	t.Setenv("FUNC_TEST_KAFKA_SASL_USER", "local-user")
+	t.Setenv("FUNC_TEST_KAFKA_SASL_PASSWORD", "local password")
+	kafka := &fn.KafkaConfig{
+		Brokers:          "broker:9093",
+		Topic:            "my-topic",
+		ConsumerGroup:    "my-group",
+		SecurityProtocol: "SASL_SSL",
+		SASL: &fn.KafkaSASL{
+			Mechanism: "PLAIN",
+			User:      "{{ env:FUNC_TEST_KAFKA_SASL_USER }}",
+			Password:  "{{ env:FUNC_TEST_KAFKA_SASL_PASSWORD }}",
+		},
+	}
+	secrets := sets.New[string]()
+	configMaps := sets.New[string]()
+	got, err := AppendKafkaEnvs(nil, kafka, &secrets, &configMaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envByName := make(map[string]corev1.EnvVar, len(got))
+	for _, ev := range got {
+		envByName[ev.Name] = ev
+	}
+	for name, want := range map[string]string{
+		"KAFKA_SASL_USER":     "local-user",
+		"KAFKA_SASL_PASSWORD": "local password",
+	} {
+		got, ok := envByName[name]
+		if !ok || got.Value != want || got.ValueFrom != nil {
+			t.Errorf("%s = %+v, want literal value %q", name, got, want)
+		}
+	}
+	if secrets.Len() != 0 || configMaps.Len() != 0 {
+		t.Errorf("local env references added cluster resources: secrets=%v configMaps=%v", secrets, configMaps)
+	}
+}
+
+func TestAppendKafkaEnvs_UnsetLocalEnvRef(t *testing.T) {
+	const name = "FUNC_TEST_KAFKA_SASL_USER_UNSET"
+	previous, wasSet := os.LookupEnv(name)
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if wasSet {
+			_ = os.Setenv(name, previous)
+		} else {
+			_ = os.Unsetenv(name)
+		}
+	})
+
+	kafka := &fn.KafkaConfig{
+		Brokers:          "broker:9093",
+		Topic:            "my-topic",
+		ConsumerGroup:    "my-group",
+		SecurityProtocol: "SASL_SSL",
+		SASL:             &fn.KafkaSASL{User: "{{ env:" + name + " }}", Password: "p"},
+	}
+	secrets := sets.New[string]()
+	configMaps := sets.New[string]()
+	_, err := AppendKafkaEnvs(nil, kafka, &secrets, &configMaps)
+	if err == nil || !strings.Contains(err.Error(), "run.kafka.sasl.user") || !strings.Contains(err.Error(), name) {
+		t.Fatalf("AppendKafkaEnvs() error = %v, want unset variable %s to be named", err, name)
+	}
+}
+
 func TestAppendKafkaEnvs_MalformedSecretRef(t *testing.T) {
 	kafka := &fn.KafkaConfig{
 		Brokers:          "broker:9093",

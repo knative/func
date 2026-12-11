@@ -457,9 +457,13 @@ func ValidateKafkaSecurity(kafka *KafkaConfig) (errors []string) {
 
 var TemplateRefPattern = regexp.MustCompile(`^\{\{\s*(secret|configMap):([^:{}\s]+):([^:{}\s]+)\s*\}\}$`)
 
+// KafkaSASLEnvRefPattern matches a local environment reference used for a
+// Kafka SASL credential, such as {{ env:KAFKA_PASSWORD }}.
+var KafkaSASLEnvRefPattern = regexp.MustCompile(`^\{\{\s*env\s*:\s*(\w+)\s*\}\}$`)
+
 func validateTemplateRef(field, value string) (errors []string) {
-	if strings.HasPrefix(value, "{{") && !TemplateRefPattern.MatchString(value) {
-		errors = append(errors, fmt.Sprintf("%s has invalid reference format, expected {{ secret:name:key }} or {{ configMap:name:key }}", field))
+	if strings.HasPrefix(value, "{{") && !TemplateRefPattern.MatchString(value) && !KafkaSASLEnvRefPattern.MatchString(value) {
+		errors = append(errors, fmt.Sprintf("%s has invalid reference format, expected {{ secret:name:key }}, {{ configMap:name:key }} or {{ env:NAME }}", field))
 	}
 	return
 }
