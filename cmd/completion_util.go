@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/user"
-	"path"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -88,16 +88,17 @@ func CompleteOutputFormatList(cmd *cobra.Command, args []string, toComplete stri
 	return
 }
 
-func CompleteRegistryList(cmd *cobra.Command, args []string, toComplete string) (strings []string, directive cobra.ShellCompDirective) {
+func CompleteRegistryList(cmd *cobra.Command, args []string, toComplete string) (registries []string, directive cobra.ShellCompDirective) {
 	directive = cobra.ShellCompDirectiveError
-	u, err := user.Current()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
-	file, err := os.Open(path.Join(u.HomeDir, ".docker", "config.json"))
+	file, err := os.Open(filepath.Join(home, ".docker", "config.json"))
 	if err != nil {
 		return
 	}
+	defer file.Close()
 	decoder := json.NewDecoder(file)
 	var data map[string]interface{}
 	err = decoder.Decode(&data)
@@ -108,10 +109,13 @@ func CompleteRegistryList(cmd *cobra.Command, args []string, toComplete string) 
 	if !ok {
 		return
 	}
-	strings = make([]string, len(auth))
+	registries = make([]string, 0, len(auth))
 	for reg := range auth {
-		strings = append(strings, reg)
+		if strings.HasPrefix(reg, toComplete) {
+			registries = append(registries, reg)
+		}
 	}
+	sort.Strings(registries)
 	directive = cobra.ShellCompDirectiveDefault
 	return
 }
