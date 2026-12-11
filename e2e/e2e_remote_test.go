@@ -40,63 +40,84 @@ func TestRemote_Deploy(t *testing.T) {
 	}
 }
 
+// fromCleanRemoteEnv is fromCleanEnv for a function whose name its
+// repository sets, so every builder's run deploys the same function. It
+// deletes one an earlier run left deployed, as when FUNC_E2E_CLEAN is off
+// or that run failed before its cleanup: a run must not start on the
+// deployment of the run before it. The first run finds nothing to delete;
+// that error is expected.
+func fromCleanRemoteEnv(t *testing.T, name string) {
+	t.Helper()
+	_ = fromCleanEnv(t, name)
+	_ = newCmd(t, "delete", name, "--namespace", Namespace).Run()
+}
+
 // TestRemote_Source ensures a remote build can be triggered which pulls
 // source from a remote repository, with no local copy of the function. Its
 // management is disabled, so it deploys with no Function CR.
 //
-//	func deploy --remote --source={url} --registry={} --builder=pack --management-disabled
+//	func deploy --remote --source={url} --registry={} --builder={pack|s2i} --management-disabled
 func TestRemote_Source(t *testing.T) {
 	name := "func-e2e-test-remote-source"
-	_ = fromCleanEnv(t, name)
+	for _, builder := range []string{"pack", "s2i"} {
+		t.Run(builder, func(t *testing.T) {
+			fromCleanRemoteEnv(t, name)
 
-	// Trigger the deploy from an empty directory: the function is read from
-	// the repository. A function whose management is disabled deploys as a
-	// plain service, with no Function CR for func-operator to act on.
-	if err := newCmd(t, "deploy", "--remote",
-		"--source", "https://github.com/functions-dev/func-e2e-tests",
-		"--registry", Registry,
-		"--builder", "pack",
-		"--management-disabled",
-	).Run(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		clean(t, name, Namespace)
-	}()
+			// Trigger the deploy from an empty directory: the function is read from
+			// the repository. A function whose management is disabled deploys as a
+			// plain service, with no Function CR for func-operator to act on.
+			if err := newCmd(t, "deploy", "--remote",
+				"--source", "https://github.com/functions-dev/func-e2e-tests",
+				"--registry", Registry,
+				"--builder", builder,
+				"--management-disabled",
+			).Run(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				clean(t, name, Namespace)
+			}()
 
-	if !waitFor(t, functionURL(t, name),
-		withContentMatch(name)) {
-		t.Fatal("function did not deploy correctly")
+			if !waitFor(t, functionURL(t, name), withContentMatch(name)) {
+				t.Fatal("function did not deploy correctly")
+			}
+			assertNoFunctionCR(t, name)
+		})
 	}
-	assertNoFunctionCR(t, name)
 }
 
 // TestRemote_Ref ensures a remote build can be triggered which pulls
 // source from a specific reference (branch/tag) of a remote repository.
 // The function's metadata (name, runtime, etc) is read from that reference,
 // so no local checkout is involved. The Function CR points at that reference.
+//
+//	func deploy --remote --source={url} --revision={ref} --registry={} --builder={pack|s2i}
 func TestRemote_Ref(t *testing.T) {
 	name := "func-e2e-test-remote-ref"
-	_ = fromCleanEnv(t, name)
+	for _, builder := range []string{"pack", "s2i"} {
+		t.Run(builder, func(t *testing.T) {
+			fromCleanRemoteEnv(t, name)
 
-	// Trigger the deploy
-	if err := newCmd(t, "deploy", "--remote",
-		"--source", "https://github.com/functions-dev/func-e2e-tests",
-		"--revision", name,
-		"--registry", Registry,
-		"--builder", "pack",
-	).Run(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		clean(t, name, Namespace)
-	}()
+			// Trigger the deploy
+			if err := newCmd(t, "deploy", "--remote",
+				"--source", "https://github.com/functions-dev/func-e2e-tests",
+				"--revision", name,
+				"--registry", Registry,
+				"--builder", builder,
+			).Run(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				clean(t, name, Namespace)
+			}()
 
-	if !waitFor(t, functionURL(t, name),
-		withContentMatch(name)) {
-		t.Fatal("function did not deploy correctly")
+			if !waitFor(t, functionURL(t, name),
+				withContentMatch(name)) {
+				t.Fatal("function did not deploy correctly")
+			}
+			assertFunctionCR(t, name, "https://github.com/functions-dev/func-e2e-tests", name, ".")
+		})
 	}
-	assertFunctionCR(t, name, "https://github.com/functions-dev/func-e2e-tests", name, ".")
 }
 
 // TestRemote_Dir ensures that remote builds can be instructed to build and
@@ -104,34 +125,38 @@ func TestRemote_Ref(t *testing.T) {
 // function's metadata is read from that subdirectory, at which the Function
 // CR points. Deleting the function deletes its Function CR.
 //
-//	func deploy --remote --source-dir={subdir} --source={url}
+//	func deploy --remote --source-dir={subdir} --source={url} --builder={pack|s2i}
 func TestRemote_Dir(t *testing.T) {
 	name := "func-e2e-test-remote-dir"
-	_ = fromCleanEnv(t, name)
+	for _, builder := range []string{"pack", "s2i"} {
+		t.Run(builder, func(t *testing.T) {
+			fromCleanRemoteEnv(t, name)
 
-	// Trigger the deploy
-	if err := newCmd(t, "deploy", "--remote",
-		"--source", "https://github.com/functions-dev/func-e2e-tests",
-		"--source-dir", name,
-		"--registry", Registry,
-		"--builder", "pack",
-	).Run(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		clean(t, name, Namespace)
-	}()
+			// Trigger the deploy
+			if err := newCmd(t, "deploy", "--remote",
+				"--source", "https://github.com/functions-dev/func-e2e-tests",
+				"--source-dir", name,
+				"--registry", Registry,
+				"--builder", builder,
+			).Run(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				clean(t, name, Namespace)
+			}()
 
-	if !waitFor(t, functionURL(t, name),
-		withContentMatch(name)) {
-		t.Fatal("function did not deploy correctly")
-	}
-	assertFunctionCR(t, name, "https://github.com/functions-dev/func-e2e-tests", "", name)
+			if !waitFor(t, functionURL(t, name),
+				withContentMatch(name)) {
+				t.Fatal("function did not deploy correctly")
+			}
+			assertFunctionCR(t, name, "https://github.com/functions-dev/func-e2e-tests", "", name)
 
-	if err := newCmd(t, "delete", name, "--namespace", Namespace).Run(); err != nil {
-		t.Fatal(err)
+			if err := newCmd(t, "delete", name, "--namespace", Namespace).Run(); err != nil {
+				t.Fatal(err)
+			}
+			assertNoFunctionCR(t, name)
+		})
 	}
-	assertNoFunctionCR(t, name)
 }
 
 // TestRemote_Deploy_InClusterRegistry ensures that the in-cluster dialer
