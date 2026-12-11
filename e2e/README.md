@@ -41,11 +41,14 @@ Eventing tests confirm that a deployed function receives events.  A function
 subscribed to a Kafka topic with `run.kafka` and deployed with the `keda`
 deployer receives each record as a CloudEvent from the Kafka runtime sidecar.
 What func sets up for this (the sidecar with its Kafka settings and their
-Secret references, the CA volume and the KEDA trigger) is the same for every
-language, so these tests use a Go function.  Whether a function accepts the
-event the sidecar makes of a plain record, with the record's bytes as
+Secret references, and the CA volume) is the same for every language, so
+these tests use a Go function.  Whether a function accepts the event the
+sidecar makes of a plain record, with the record's bytes as
 `application/octet-stream` data, depends on its language: the Kafka
-integration tests in `pkg/keda` cover Python and Quarkus.  These tests need
+integration tests in `pkg/keda` cover Python and Quarkus.  These tests do not
+check the KEDA trigger, which cannot change the outcome while the function
+keeps one replica: `TestInt_KafkaScaling` in `pkg/keda` checks the
+ScaledObject and TriggerAuthentication.  These tests need
 a cluster with KEDA and the Kafka broker which `cluster.sh` installs when
 `FUNC_CLUSTER_KAFKA=true`, and run with `make test-e2e-eventing` (see
 `FUNC_E2E_EVENTING`).  CI runs them on a slim cluster without Knative

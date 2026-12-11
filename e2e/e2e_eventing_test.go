@@ -27,11 +27,14 @@ import (
 // as a CloudEvent over HTTP from the Kafka runtime sidecar, which the keda
 // deployer runs next to it. These tests check what func sets up for this,
 // which is the same whatever the function's language: the sidecar with its
-// Kafka settings and their Secret references, the CA volume and the KEDA
-// trigger. So they use Go functions only. Whether a function accepts the
-// event the sidecar makes of a plain record, with the record's bytes as
-// application/octet-stream data, depends on its language: the Kafka
-// integration tests in pkg/keda cover Python and Quarkus.
+// Kafka settings and their Secret references, and the CA volume. So they use
+// Go functions only. Whether a function accepts the event the sidecar makes
+// of a plain record, with the record's bytes as application/octet-stream
+// data, depends on its language: the Kafka integration tests in pkg/keda
+// cover Python and Quarkus. They do not check the KEDA trigger, which cannot
+// change the outcome while the function keeps one replica:
+// TestInt_KafkaScaling in pkg/keda checks the ScaledObject and
+// TriggerAuthentication.
 //
 // They need the Kafka broker and KEDA which hack/cluster.sh installs with
 // FUNC_CLUSTER_KAFKA=true, and run only with FUNC_E2E_EVENTING=true (see
@@ -282,13 +285,21 @@ EOF
 		_ = pods.Delete(context.Background(), name, metav1.DeleteOptions{})
 	}()
 
-	var phase corev1.PodPhase
+	// A failed get is retried until the timeout, as an API call can fail for
+	// a moment.
+	var (
+		phase  corev1.PodPhase
+		getErr error
+	)
 	err := wait.PollUntilContextTimeout(ctx, 2*time.Second, 2*time.Minute, true,
 		func(ctx context.Context) (bool, error) {
 			p, err := pods.Get(ctx, name, metav1.GetOptions{})
 			if err != nil {
-				return false, err
+				t.Logf("get Kafka tool pod %s error, retrying. %v", name, err)
+				getErr = err
+				return false, nil
 			}
+			getErr = nil
 			phase = p.Status.Phase
 			return phase == corev1.PodSucceeded || phase == corev1.PodFailed, nil
 		})
@@ -297,7 +308,7 @@ EOF
 		logs = []byte(fmt.Sprintf("<error reading logs: %v>", logsErr))
 	}
 	if err != nil {
-		t.Fatalf("Kafka tool pod %s did not complete: %v\n%s", name, err, logs)
+		t.Fatalf("Kafka tool pod %s did not complete: %v. Last get error: %v\n%s", name, err, getErr, logs)
 	}
 	if phase != corev1.PodSucceeded {
 		t.Fatalf("Kafka tool pod %s failed:\n%s", name, logs)
