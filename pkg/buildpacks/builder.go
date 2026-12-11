@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -308,7 +309,25 @@ const (
 	// caBindingName is the name of the binding directory holding the CA
 	// certificates given with f.Local.BuildCAFile.
 	caBindingName = "func-build-ca"
+	// caBundleBindingName is the name of the binding directory holding
+	// caBundleFile, of type caBundleBindingName. No buildpack reads that
+	// type: the bundle is a binding only to be mounted next to the CA.
+	caBundleBindingName = "func-build-ca-bundle"
+	// caBundleFile is the combined bundle: the root certificates func
+	// embeds (templates/certs) followed by the build CA certificates.
+	caBundleFile = "ca-certificates.crt"
+	// embeddedRootCerts is the path of the embedded root certificates in
+	// fn.EmbeddedTemplatesFS, as also added to images by the host builder.
+	embeddedRootCerts = "certs/ca-certificates.crt"
 )
+
+// caBundleEnvs are the build envs pointed at the combined bundle when a build
+// CA file is in use. These clients read only their own CA file and not the
+// trust store the Paketo CA Certificates buildpack adds the CA to: Poetry (by
+// requests, through certifi; pip honors it too) and git, which is linked
+// against GnuTLS in the build image. A value set in the function's build envs
+// is kept.
+var caBundleEnvs = []string{"REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"}
 
 // caBindingMountMode mounts the CA binding read-only, and on Linux also
 // relabeled for SELinux (see addCABinding). pack checks the mode itself
@@ -327,8 +346,16 @@ var caBindingMountMode = func() string {
 // certificate per file, and mounts it read-only under the service binding
 // root. A relative f.Local.BuildCAFile is resolved against f.Root. The binding root
 // is the SERVICE_BINDING_ROOT build env when set, else the CNB default, which
-// is then also exported to the build. The returned cleanup function removes
-// the temporary directory and must be called once the build has returned.
+// is then also exported to the build.
+//
+// For the clients which do not read that trust store (see caBundleEnvs), it
+// also mounts a combined bundle of the embedded root certificates and the CA
+// certificates, and points their build envs at it. The bundle keeps the
+// public roots, so a CA of a single private server does not break downloads
+// from public hosts, as pointing them at the CA alone would.
+//
+// The returned cleanup function removes the temporary directory and must be
+// called once the build has returned.
 func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err error) {
 	caPath := f.Local.BuildCAFile
 	if !filepath.IsAbs(caPath) {
@@ -339,22 +366,30 @@ func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err e
 		return nil, err
 	}
 
-	dir, err := os.MkdirTemp("", "func-build-ca-")
+	roots, err := fs.ReadFile(fn.EmbeddedTemplatesFS, embeddedRootCerts)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read embedded root certificates: %w", err)
+	}
+
+	tmp, err := os.MkdirTemp("", "func-build-ca-")
 	if err != nil {
 		return nil, fmt.Errorf("cannot create CA binding directory: %w", err)
 	}
-	cleanup = func() { _ = os.RemoveAll(dir) }
+	cleanup = func() { _ = os.RemoveAll(tmp) }
 	defer func() {
 		if err != nil {
 			cleanup()
 		}
 	}()
-	// The build runs as a different user (cnb), so the binding must be
-	// readable by others. MkdirTemp creates 0700, and os.WriteFile's mode is
-	// cut by the umask (to 0600 under umask 077), so set both modes
-	// explicitly; os.Chmod does not go through the umask.
-	if err = os.Chmod(dir, 0755); err != nil {
-		return nil, fmt.Errorf("cannot set CA binding directory permissions: %w", err)
+	// The build runs as a different user (cnb), so the bindings must be
+	// readable by others. os.MkdirAll and os.WriteFile modes are cut by the
+	// umask (to 0700 and 0600 under umask 077), so set the modes explicitly;
+	// os.Chmod does not go through the umask.
+	mkdir := func(name string) error {
+		if err := os.MkdirAll(name, 0755); err != nil {
+			return err
+		}
+		return os.Chmod(name, 0755)
 	}
 	writeFile := func(name string, data []byte) error {
 		if err := os.WriteFile(name, data, 0644); err != nil {
@@ -362,15 +397,32 @@ func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err e
 		}
 		return os.Chmod(name, 0644)
 	}
-	if err = writeFile(filepath.Join(dir, "type"), []byte("ca-certificates")); err != nil {
+	caDir := filepath.Join(tmp, caBindingName)
+	bundleDir := filepath.Join(tmp, caBundleBindingName)
+	for _, d := range []string{tmp, caDir, bundleDir} {
+		if err = mkdir(d); err != nil {
+			return nil, fmt.Errorf("cannot create CA binding directory: %w", err)
+		}
+	}
+
+	if err = writeFile(filepath.Join(caDir, "type"), []byte("ca-certificates")); err != nil {
 		return nil, fmt.Errorf("cannot write CA binding type: %w", err)
 	}
+	bundle := bytes.TrimRight(roots, "\n")
+	bundle = append(bundle, '\n')
 	for i, c := range certs {
-		name := filepath.Join(dir, fmt.Sprintf("ca-%d.pem", i))
+		name := filepath.Join(caDir, fmt.Sprintf("ca-%d.pem", i))
 		data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
 		if err = writeFile(name, data); err != nil {
 			return nil, fmt.Errorf("cannot write CA certificate: %w", err)
 		}
+		bundle = append(bundle, data...)
+	}
+	if err = writeFile(filepath.Join(bundleDir, "type"), []byte(caBundleBindingName)); err != nil {
+		return nil, fmt.Errorf("cannot write CA bundle binding type: %w", err)
+	}
+	if err = writeFile(filepath.Join(bundleDir, caBundleFile), bundle); err != nil {
+		return nil, fmt.Errorf("cannot write CA bundle: %w", err)
 	}
 
 	root := opts.Env[serviceBindingRootEnv]
@@ -378,13 +430,20 @@ func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err e
 		root = defaultServiceBindingRoot
 		opts.Env[serviceBindingRootEnv] = root
 	}
+	bundlePath := path.Join(root, caBundleBindingName, caBundleFile)
+	for _, env := range caBundleEnvs {
+		if _, ok := opts.Env[env]; !ok {
+			opts.Env[env] = bundlePath
+		}
+	}
 	// Copy so neither f.Build.Mounts nor a caller's slice is modified.
-	// On Linux, "z" relabels the directory for SELinux, without which the
-	// build container cannot read it under Podman (or Docker with SELinux
+	// On Linux, "z" relabels the directories for SELinux, without which the
+	// build container cannot read them under Podman (or Docker with SELinux
 	// enabled) on Fedora/RHEL. It is a no-op without SELinux, and safe here
-	// because the directory is our own temporary one, never a user path.
+	// because the directories are our own temporary ones, never a user path.
 	opts.ContainerConfig.Volumes = append(slices.Clone(opts.ContainerConfig.Volumes),
-		fmt.Sprintf("%s:%s:%s", dir, path.Join(root, caBindingName), caBindingMountMode))
+		fmt.Sprintf("%s:%s:%s", caDir, path.Join(root, caBindingName), caBindingMountMode),
+		fmt.Sprintf("%s:%s:%s", bundleDir, path.Join(root, caBundleBindingName), caBindingMountMode))
 	return cleanup, nil
 }
 

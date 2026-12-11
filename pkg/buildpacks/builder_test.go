@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"io/fs"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -546,6 +547,158 @@ func TestBuild_CAFileBindingRoot(t *testing.T) {
 	}
 	if !reflect.DeepEqual(f.Build.Mounts, mounts) {
 		t.Fatalf("f.Build.Mounts was modified: %v", f.Build.Mounts)
+	}
+}
+
+// pemCerts returns the certificates in PEM data, failing on anything else.
+func pemCerts(t *testing.T, data []byte) []*x509.Certificate {
+	t.Helper()
+	var certs []*x509.Certificate
+	for {
+		block, rest := pem.Decode(data)
+		if block == nil {
+			if len(bytes.TrimSpace(rest)) != 0 {
+				t.Fatalf("unexpected data after the last certificate: %q", rest)
+			}
+			return certs
+		}
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certs = append(certs, c)
+		data = rest
+	}
+}
+
+// TestBuild_CAFileBundle ensures a CA file also provides a combined bundle of
+// the embedded root certificates and the CA certificates, in a binding of its
+// own, and points REQUESTS_CA_BUNDLE and GIT_SSL_CAINFO at it.
+func TestBuild_CAFileBundle(t *testing.T) {
+	root := t.TempDir()
+	writeCAFile(t, filepath.Join(root, "bundle.pem"), 2)
+
+	embedded, err := fs.ReadFile(fn.EmbeddedTemplatesFS, "certs/ca-certificates.crt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := pemCerts(t, embedded)
+	if len(roots) < 100 {
+		t.Fatalf("expected the embedded root certificates, got %d", len(roots))
+	}
+
+	var (
+		i         = &mockImpl{}
+		b         = NewBuilder(WithImpl(i))
+		f         = fn.Function{Runtime: "python", Root: root, Local: fn.Local{BuildCAFile: "bundle.pem"}}
+		bundleDir string
+	)
+	i.BuildFn = func(ctx context.Context, opts pack.BuildOptions) error {
+		const want = "/platform/bindings/func-build-ca-bundle/ca-certificates.crt"
+		for _, env := range []string{"REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO"} {
+			if got := opts.Env[env]; got != want {
+				t.Errorf("expected %s %q, got %q", env, want, got)
+			}
+		}
+		if n := len(opts.ContainerConfig.Volumes); n != 2 {
+			t.Errorf("expected 2 volumes (CA binding and bundle), got %v", opts.ContainerConfig.Volumes)
+		}
+		bundleDir = caBindingDir(t, opts, "/platform/bindings/func-build-ca-bundle")
+
+		// A type no buildpack reads, so the bundle is not added to the
+		// trust store as CA certificates.
+		typ, err := os.ReadFile(filepath.Join(bundleDir, "type"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(typ) != "func-build-ca-bundle" {
+			t.Errorf("expected binding type func-build-ca-bundle, got %q", typ)
+		}
+
+		data, err := os.ReadFile(filepath.Join(bundleDir, "ca-certificates.crt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		certs := pemCerts(t, data)
+		if len(certs) != len(roots)+2 {
+			t.Fatalf("expected %d roots + 2 CA certificates in the bundle, got %d", len(roots), len(certs))
+		}
+		for n, c := range roots {
+			if !certs[n].Equal(c) {
+				t.Fatalf("bundle certificate %d is not embedded root %q", n, c.Subject)
+			}
+		}
+		for n := 0; n < 2; n++ {
+			if want, got := fmt.Sprintf("test-ca-%d", n), certs[len(roots)+n].Subject.CommonName; got != want {
+				t.Errorf("expected CA certificate %q at the end of the bundle, got %q", want, got)
+			}
+		}
+		return nil
+	}
+	if err := b.Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bundleDir); !os.IsNotExist(err) {
+		t.Fatalf("expected bundle dir %q to be removed after build, got %v", bundleDir, err)
+	}
+}
+
+// TestBuild_CAFileBundleEnvs ensures the bundle follows a user-defined
+// SERVICE_BINDING_ROOT and that a CA variable set in the build envs is kept.
+func TestBuild_CAFileBundleEnvs(t *testing.T) {
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	writeCAFile(t, caFile, 1)
+
+	env := func(name, value string) fn.Env { return fn.Env{Name: &name, Value: &value} }
+	var (
+		f = fn.Function{
+			Runtime: "python",
+			Root:    t.TempDir(),
+			Local:   fn.Local{BuildCAFile: caFile},
+			Build: fn.BuildSpec{BuildEnvs: []fn.Env{
+				env("SERVICE_BINDING_ROOT", "/bindings"),
+				env("REQUESTS_CA_BUNDLE", "/bindings/func-build-ca/ca-0.pem"),
+			}},
+		}
+		i = &mockImpl{}
+		b = NewBuilder(WithImpl(i))
+	)
+	i.BuildFn = func(ctx context.Context, opts pack.BuildOptions) error {
+		if got := opts.Env["REQUESTS_CA_BUNDLE"]; got != "/bindings/func-build-ca/ca-0.pem" {
+			t.Errorf("expected the user's REQUESTS_CA_BUNDLE to be kept, got %q", got)
+		}
+		if got, want := opts.Env["GIT_SSL_CAINFO"], "/bindings/func-build-ca-bundle/ca-certificates.crt"; got != want {
+			t.Errorf("expected GIT_SSL_CAINFO %q, got %q", want, got)
+		}
+		_ = caBindingDir(t, opts, "/bindings/func-build-ca-bundle")
+		return nil
+	}
+	if err := b.Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestBuild_NoCAFileNoBundle ensures a build without a CA file gets neither
+// the bundle nor its build envs.
+func TestBuild_NoCAFileNoBundle(t *testing.T) {
+	var (
+		i = &mockImpl{}
+		b = NewBuilder(WithImpl(i))
+		f = fn.Function{Runtime: "python", Root: t.TempDir()}
+	)
+	i.BuildFn = func(ctx context.Context, opts pack.BuildOptions) error {
+		for _, env := range []string{"REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "SERVICE_BINDING_ROOT"} {
+			if v, ok := opts.Env[env]; ok {
+				t.Errorf("expected no %s without a CA file, got %q", env, v)
+			}
+		}
+		if len(opts.ContainerConfig.Volumes) != 0 {
+			t.Errorf("expected no volumes without a CA file, got %v", opts.ContainerConfig.Volumes)
+		}
+		return nil
+	}
+	if err := b.Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
 	}
 }
 

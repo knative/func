@@ -68,11 +68,9 @@ func TestInt_PackBuildCAFileRuntimes(t *testing.T) {
 		{name: "go", runtime: "go", registries: []string{"proxy.golang.org"}, goModule: true},
 		{
 			// Poetry uses its own CA bundle (certifi, through requests) and
-			// ignores SSL_CERT_DIR, where Paketo adds the CA; pip, which
-			// installs Poetry, does honor it. REQUESTS_CA_BUNDLE replaces
-			// that bundle with the proxy CA.
+			// ignores SSL_CERT_DIR, where Paketo adds the CA. func points
+			// REQUESTS_CA_BUNDLE at a bundle with the CA itself.
 			name: "python", runtime: "python", registries: []string{"pypi.org", "files.pythonhosted.org"},
-			envs: []fn.Env{{Name: ptr("REQUESTS_CA_BUNDLE"), Value: ptr("/platform/bindings/func-build-ca/ca-0.pem")}},
 		},
 		{name: "python-without-ca", runtime: "python", noCA: true},
 		{name: "node", runtime: "node", registries: []string{"registry.npmjs.org"}},
@@ -130,10 +128,10 @@ func TestInt_PackBuildCAFileRuntimes(t *testing.T) {
 	}
 }
 
-// TestInt_PackBuildCAFileGit documents that git, which is linked against
-// gnutls in the build image and reads only its own CA bundle, does not trust
-// a CA given with f.Local.BuildCAFile on its own, and that GIT_SSL_CAINFO
-// pointing at the mounted CA file makes it do so.
+// TestInt_PackBuildCAFileGit ensures git, which is linked against gnutls in
+// the build image and reads only its own CA bundle, trusts a CA given with
+// f.Local.BuildCAFile, through the GIT_SSL_CAINFO func sets for the build,
+// and that a GIT_SSL_CAINFO set in the build envs is used instead.
 //
 // A Go function fetches a module directly from its git repository
 // (GOPROXY=direct) through the TLS-intercepting proxy.
@@ -149,13 +147,16 @@ func TestInt_PackBuildCAFileGit(t *testing.T) {
 	}
 
 	tests := []struct {
-		name          string
-		gitSSLCAInfo  bool // set GIT_SSL_CAINFO to the mounted CA file
-		wantErr       bool
-		wantIntercept bool // git's fetch from github.com went through the proxy
+		name         string
+		gitSSLCAInfo string // GIT_SSL_CAINFO set in the build envs
+		wantErr      bool
 	}{
-		{name: "ca-file-only", wantErr: true},
-		{name: "ca-file-and-git-ssl-cainfo", gitSSLCAInfo: true, wantIntercept: true},
+		{name: "ca-file"},
+		// The Paketo binding holds one certificate per file; the proxy CA
+		// is the only one, so it is ca-0.pem.
+		{name: "user-git-ssl-cainfo", gitSSLCAInfo: "/platform/bindings/func-build-ca/ca-0.pem"},
+		// A user value is kept even when it is wrong.
+		{name: "user-git-ssl-cainfo-wrong", gitSSLCAInfo: "/etc/ssl/certs/ca-certificates.crt", wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -164,11 +165,9 @@ func TestInt_PackBuildCAFileGit(t *testing.T) {
 			f.Build.Image = fmt.Sprintf("registry.localtest.me/go-gitdep:test-%s-%d", tt.name, time.Now().UnixNano())
 			f.Build.Builder = builders.Pack
 			f.Local.BuildCAFile = caFile
-			if tt.gitSSLCAInfo {
-				// The Paketo binding holds one certificate per file; the proxy
-				// CA is the only one, so it is ca-0.pem.
+			if tt.gitSSLCAInfo != "" {
 				f.Build.BuildEnvs = append(f.Build.BuildEnvs, fn.Env{
-					Name: ptr("GIT_SSL_CAINFO"), Value: ptr("/platform/bindings/func-build-ca/ca-0.pem"),
+					Name: ptr("GIT_SSL_CAINFO"), Value: ptr(tt.gitSSLCAInfo),
 				})
 			}
 
@@ -180,18 +179,93 @@ func TestInt_PackBuildCAFileGit(t *testing.T) {
 
 			if tt.wantErr {
 				if err == nil {
-					t.Fatal("expected git to reject the proxy's certificate without GIT_SSL_CAINFO")
+					t.Fatal("expected git to reject the proxy's certificate")
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tt.wantIntercept && !proxy.interceptedAny("github.com") {
+			if !proxy.interceptedAny("github.com") {
 				t.Fatalf("expected git to fetch from github.com through the proxy, intercepted %v", proxy.interceptedHosts())
 			}
 		})
 	}
+}
+
+// TestInt_PackBuildCAFilePrivateCA ensures a CA file for a single private
+// server, unrelated to the hosts the build downloads from, does not break
+// downloads from public hosts: the bundle func points Poetry and git at keeps
+// the public root certificates. There is no proxy.
+//
+// The same build pointing Poetry at the CA alone fails, which is why the
+// bundle holds the public roots as well.
+func TestInt_PackBuildCAFilePrivateCA(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Skipping TestInt_PackBuildCAFilePrivateCA on non-Linux systems")
+	}
+
+	_, _, caPEM := newTestCA(t, "func-test-private-server-ca")
+	caFile := filepath.Join(t.TempDir(), "private-ca.pem")
+	if err := os.WriteFile(caFile, caPEM, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		runtime string
+		git     bool     // a Go function fetching a module with git
+		envs    []fn.Env // extra build envs
+		wantErr bool
+	}{
+		{name: "python", runtime: "python"},
+		{name: "go-git", git: true},
+		{
+			name: "python-ca-alone", runtime: "python", wantErr: true,
+			envs: []fn.Env{{Name: ptr("REQUESTS_CA_BUNDLE"), Value: ptr("/platform/bindings/func-build-ca/ca-0.pem")}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var f fn.Function
+			if tt.git {
+				f = newGoModuleFunction(t, "", true)
+				f.Build.Builder = builders.Pack
+			} else {
+				f = newRuntimeFunction(t, tt.runtime, "")
+			}
+			f.Build.BuildEnvs = append(withoutProxy(f.Build.BuildEnvs), tt.envs...)
+			f.Build.Image = fmt.Sprintf("registry.localtest.me/%s-private-ca:test-%d", tt.name, time.Now().UnixNano())
+			f.Local.BuildCAFile = caFile
+
+			if err := buildpacks.NewScaffolder(true).Scaffold(t.Context(), f, ""); err != nil {
+				t.Fatal(err)
+			}
+			err := buildpacks.NewBuilder(buildpacks.WithVerbose(true)).Build(t.Context(), f, nil)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("expected the build to fail with Poetry trusting the private CA alone")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// withoutProxy returns envs without the proxy settings of proxyBuildEnvs.
+func withoutProxy(envs []fn.Env) []fn.Env {
+	var out []fn.Env
+	for _, e := range envs {
+		switch *e.Name {
+		case "HTTPS_PROXY", "https_proxy", "JAVA_TOOL_OPTIONS":
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // newRuntimeFunction creates a function from the runtime's http template whose

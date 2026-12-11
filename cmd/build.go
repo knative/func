@@ -470,8 +470,8 @@ const buildCAFileFlagUsage = "Path to a PEM file with one or more CA certificate
 	"function image. Pack builder only. A relative path is resolved against the function directory. " +
 	"Remembered for this copy of the function in .func/local.yaml, not in func.yaml; pass an empty value to clear it. " +
 	"Keep the file outside the function directory, or list it in .funcignore, so it is not copied with the source. " +
-	"git does not read it on its own, so dependencies fetched with git (e.g. Go modules from a VCS) " +
-	"need the GIT_SSL_CAINFO build env as well, see docs/building-functions/custom-ca.md. ($FUNC_BUILD_CAFILE)"
+	"REQUESTS_CA_BUNDLE (Python) and GIT_SSL_CAINFO (git) are set for the build to a bundle of the public " +
+	"root certificates and this file, unless set in the build envs, see docs/building-functions/custom-ca.md. ($FUNC_BUILD_CAFILE)"
 
 // ErrBuildCAFileRequiresPack is returned when --build-cafile is used with a
 // builder other than pack.

@@ -30,8 +30,18 @@ func TestBuild_CAFileUmask(t *testing.T) {
 	)
 	i.BuildFn = func(ctx context.Context, opts pack.BuildOptions) error {
 		dir := caBindingDir(t, opts, "/platform/bindings/func-build-ca")
-		for name, want := range map[string]os.FileMode{".": 0755, "type": 0644, "ca-0.pem": 0644, "ca-1.pem": 0644} {
-			fi, err := os.Stat(filepath.Join(dir, name))
+		bundleDir := caBindingDir(t, opts, "/platform/bindings/func-build-ca-bundle")
+		for name, want := range map[string]os.FileMode{
+			dir:                              0755,
+			filepath.Dir(dir):                0755,
+			filepath.Join(dir, "type"):       0644,
+			filepath.Join(dir, "ca-0.pem"):   0644,
+			filepath.Join(dir, "ca-1.pem"):   0644,
+			bundleDir:                        0755,
+			filepath.Join(bundleDir, "type"): 0644,
+			filepath.Join(bundleDir, "ca-certificates.crt"): 0644,
+		} {
+			fi, err := os.Stat(name)
 			if err != nil {
 				t.Fatal(err)
 			}

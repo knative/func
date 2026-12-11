@@ -59,62 +59,39 @@ adds them to the trust store of the build, one certificate per file
 whatever your umask is. On Linux hosts with SELinux (e.g. Podman on
 Fedora/RHEL) the binding is also relabeled so the build can read it.
 
+Some clients read only their own CA bundle and not that trust store:
+Poetry, which installs Python dependencies, and git. For them, func also
+mounts a bundle of the public root certificates (the ones func adds to the
+images it builds with the host builder) followed by your certificates, at
+`/platform/bindings/func-build-ca-bundle/ca-certificates.crt` (or under
+`$SERVICE_BINDING_ROOT`), and points
+these build envs at it, for that build only:
+
+- `REQUESTS_CA_BUNDLE`, read by Poetry and pip
+- `GIT_SSL_CAINFO`, read by git
+
+Since the bundle keeps the public roots, this works both behind a
+TLS-intercepting proxy and with a CA for a single private server: downloads
+from public hosts keep working. Nothing is written to `func.yaml`, so a build
+without `--build-cafile` is not affected.
+
+If you set one of these variables in the function's build envs yourself, your
+value is used instead.
+
 ## Runtimes
 
 Checked with the default builders behind a TLS-intercepting proxy:
 
 | Runtime | Works with `--build-cafile` alone |
 |---|---|
-| Go, Node.js, TypeScript, Quarkus, Spring Boot | yes |
-| Python | no, see below |
+| Go, Node.js, TypeScript, Python, Quarkus, Spring Boot | yes |
 | Rust | no, see below |
 
-### Python
-
-pip trusts the CA, but Poetry, which installs the function's dependencies, uses
-its own CA bundle and ignores the one Paketo adds to. Point it at the mounted
-certificate with the `REQUESTS_CA_BUNDLE` build env in `func.yaml`:
-
-```yaml
-build:
-  buildEnvs:
-    - name: REQUESTS_CA_BUNDLE
-      value: /platform/bindings/func-build-ca/ca-0.pem
-```
-
-The same caveats apply as for `GIT_SSL_CAINFO` below: it replaces the whole
-bundle, and it is committed with `func.yaml`.
+Dependencies fetched with git, such as Go modules from a VCS
+(`GOPROXY=direct`, private modules), work too.
 
 ### Rust
 
 The Rust buildpacks of the default builder do not include the CA Certificates
 buildpack, so the certificate is not applied and the build cannot download its
 toolchain. There is no workaround yet.
-
-## git
-
-git in the build image is linked against GnuTLS and reads only its own CA
-bundle, so it does not trust the CA on its own. Dependencies fetched with git,
-such as Go modules from a VCS (`GOPROXY=direct`, private modules), then fail
-with `server certificate verification failed`.
-
-Point git at the mounted certificate with the `GIT_SSL_CAINFO` build env in
-`func.yaml`:
-
-```yaml
-build:
-  buildEnvs:
-    - name: GIT_SSL_CAINFO
-      value: /platform/bindings/func-build-ca/ca-0.pem
-```
-
-Keep in mind:
-
-- `GIT_SSL_CAINFO` replaces git's whole CA bundle, so git then trusts only that
-  certificate. This fits a TLS-intercepting proxy, which re-signs every
-  connection with its CA.
-- Unlike `--build-cafile`, build envs are part of `func.yaml` and get
-  committed. A build without `--build-cafile` has no such file, and git then
-  fails, so only keep this on a copy that is always built behind the proxy.
-- If your file holds several certificates, pick the `ca-N.pem` of the one git
-  needs (they keep the order of your file).
