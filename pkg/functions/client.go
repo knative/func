@@ -1530,6 +1530,7 @@ var DefaultIgnored = []string{
 	".func",
 	".funcignore",
 	".gitignore",
+	".env", // usually holds local secrets; s2i excludes it too
 }
 
 // ParseFuncIgnore reads .funcignore and returns patterns with comments
