@@ -435,6 +435,44 @@ func TestDefaultProcessStarter_ExitedClosesWithSurvivingChild(t *testing.T) {
 	}
 }
 
+// TestDefaultProcessStarter_ReadyLineSurvivesWait verifies that a ready
+// line written before exit is still delivered when the scanner does not
+// run until Wait has returned. Wait closes a StdoutPipe reader at that
+// moment, and the line is gone: the error tail is empty.
+func TestDefaultProcessStarter_ReadyLineSurvivesWait(t *testing.T) {
+	holdReadyScan = func(exited <-chan struct{}) {
+		<-exited
+	}
+	t.Cleanup(func() { holdReadyScan = nil })
+
+	script := writeTestScript(t, 0)
+	body := "#!/bin/sh\necho '{\"host\":\"127.0.0.1\",\"port\":\"9999\"}'\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	starter := newTestStarter(t, script)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	_, host, port, stop, exited, err := starter.Start(ctx, "run")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if host != "127.0.0.1" || port != "9999" {
+		t.Fatalf("ready line: host %q port %q", host, port)
+	}
+
+	select {
+	case <-exited:
+	case <-time.After(3 * time.Second):
+		t.Fatal("exited not closed after the process died")
+	}
+	if err = stop(); err != nil {
+		t.Fatalf("unexpected error from stop after self-exit: %v", err)
+	}
+}
+
 // TestDefaultProcessStarter_ExitsBeforeReadyIncludesStderr verifies that
 // the stderr a process wrote before dying is part of the start error.
 func TestDefaultProcessStarter_ExitsBeforeReadyIncludesStderr(t *testing.T) {
