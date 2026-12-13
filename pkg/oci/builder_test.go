@@ -815,3 +815,65 @@ func Test_validatedLinkTarget(t *testing.T) {
 	}
 
 }
+
+// TestNewDataTarball_LinkTargetUsesSlashes ensures a relative link is written
+// with a forward-slash target, which is what the Linux image expects, even
+// when the host reports it with backslashes (Windows).
+func TestNewDataTarball_LinkTargetUsesSlashes(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "shared"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "shared", "a.txt"), []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("shared", "a.txt"), filepath.Join(root, "a.lnk")); err != nil {
+		t.Skipf("cannot create symlinks: %v", err)
+	}
+
+	target := filepath.Join(t.TempDir(), "data.tar.gz")
+	if err := newDataTarball(root, target, nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := os.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			t.Fatal("link not found in the data layer")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Name == "/func/a.lnk" {
+			if hdr.Linkname != "shared/a.txt" {
+				t.Fatalf("link target = %q, want %q", hdr.Linkname, "shared/a.txt")
+			}
+			return
+		}
+	}
+}
+
+// TestValidatedLinkTarget_RootedTarget ensures a link to an absolute POSIX
+// path is rejected on every platform. On Windows the target reads back as
+// \etc\passwd, which filepath.IsAbs does not report as absolute.
+func TestValidatedLinkTarget_RootedTarget(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "passwd.lnk")
+	if err := os.Symlink("/etc/passwd", link); err != nil {
+		t.Skipf("cannot create symlinks: %v", err)
+	}
+	if tgt, err := validatedLinkTarget(root, link); err == nil {
+		t.Fatalf("expected an error for a rooted link target, got target %q", tgt)
+	}
+}
