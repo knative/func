@@ -175,22 +175,9 @@ func TestBuild_BuilderImageExcludePatterns(t *testing.T) {
 	}
 
 	i.BuildFn = func(ctx context.Context, opts pack.BuildOptions) error {
-		excludes := opts.ProjectDescriptor.Build.Exclude
-		// 4 user patterns: notes.txt, *.tmp, /docs, dist/ (comment stripped)
-		if len(excludes) != 4 {
-			t.Fatalf("expected 4 exclusions, got %v: %v", len(excludes), excludes)
-		}
-		want := map[string]bool{"notes.txt": true, "*.tmp": true, "/docs": true, "dist/": true}
-		for _, e := range excludes {
-			if !want[e] {
-				t.Errorf("unexpected exclusion: %q", e)
-			}
-		}
-		// Verify comment was stripped
-		for _, e := range excludes {
-			if len(e) > 0 && e[0] == '#' {
-				t.Errorf("comment line in excludes: %q", e)
-			}
+		want := []string{"notes.txt", "*.tmp", "/docs", "dist/", ".env"}
+		if got := opts.ProjectDescriptor.Build.Exclude; !slices.Equal(got, want) {
+			t.Errorf("exclusions = %q, want %q", got, want)
 		}
 		return nil
 	}

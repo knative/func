@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/moby/moby/client"
@@ -434,6 +435,9 @@ func Test_FuncIgnorePreexistingS2iIgnore(t *testing.T) {
 	b := s2i.NewBuilder(s2i.WithImpl(i), s2i.WithDockerClient(c))
 
 	i.BuildFn = func(cfg *api.Config) (*api.Result, error) {
+		if !regexp.MustCompile(cfg.ExcludeRegExp).MatchString(".env") {
+			t.Error("S2I should exclude .env even with a custom .s2iignore")
+		}
 		// .s2iignore should still contain the original content (not overwritten)
 		data, err := os.ReadFile(filepath.Join(root, ".s2iignore"))
 		if err != nil {
