@@ -27,7 +27,7 @@ Learn more about Knative at: https://knative.dev
 * [func completion](func_completion.md)	 - Output functions shell completion code
 * [func config](func_config.md)	 - Configure a function
 * [func create](func_create.md)	 - Create a function
-* [func delete](func_delete.md)	 - Undeploy a function
+* [func delete](func_delete.md)	 - Undeploy one or more functions
 * [func deploy](func_deploy.md)	 - Deploy a function
 * [func describe](func_describe.md)	 - Describe a function
 * [func environment](func_environment.md)	 - Display function execution environment information
