@@ -416,6 +416,10 @@ func sourcesAsTarStream(f fn.Function) *io.PipeReader {
 					if strings.HasPrefix(lnk, up) || lnk == ".." {
 						return fmt.Errorf("link %q points outside source root", p)
 					}
+				} else if filepath.VolumeName(lnk) != "" || strings.HasPrefix(filepath.ToSlash(lnk), "/") {
+					// On Windows a target rooted without a drive (\etc) or with a drive but
+					// no root (C:a) is not IsAbs, but is not relative to the link either.
+					return fmt.Errorf("link %q points outside source root", p)
 				} else {
 					t, err := filepath.Rel(f.Root, filepath.Join(filepath.Dir(p), lnk))
 					if err != nil {
