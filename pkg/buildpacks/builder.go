@@ -220,30 +220,39 @@ func (b *Builder) Build(ctx context.Context, f fn.Function, platforms []fn.Platf
 
 	// LEGACY PYTHON: old parliament functions build from their own Procfile +
 	// requirements.txt; point pip at the cloudevents<2 constraint.
+	// Make the source readable by the run user regardless of the umask it was
+	// created under (pack keeps the host's modes on Linux and macOS).
+	pre := []types.Buildpack{
+		{
+			ID: "knative.dev/func/source-modes",
+			Script: types.Script{
+				API:    "0.10",
+				Inline: sourceModesScript(),
+				Shell:  "/bin/sh",
+			},
+		},
+	}
 	if f.Runtime == "python" && f.IsLegacyParliament() {
 		legacyPackEnv(opts.Env)
 	} else if f.Runtime == "python" {
 		// Python scaffolding via inline pre-buildpack.
 		// Injects a script that rearranges user code into fn/ and copies
 		// scaffolding from .func/build/ to the workspace root.
-		opts.ProjectDescriptor.Build.Pre = types.GroupAddition{
-			Buildpacks: []types.Buildpack{
-				{
-					ID: "knative.dev/func/python-scaffolding",
-					Script: types.Script{
-						API:    "0.10",
-						Inline: pythonScaffoldScript(),
-						Shell:  "/bin/bash",
-					},
-				},
+		pre = append(pre, types.Buildpack{
+			ID: "knative.dev/func/python-scaffolding",
+			Script: types.Script{
+				API:    "0.10",
+				Inline: pythonScaffoldScript(),
+				Shell:  "/bin/bash",
 			},
-		}
+		})
 		// The Procfile written by the pre-buildpack is only
 		// available during the build phase, but the procfile
 		// buildpack needs to detect it earlier. Setting this
 		// env var makes it detect from environment instead.
 		opts.Env["BP_PROCFILE_DEFAULT_PROCESS"] = "python -m service.main"
 	}
+	opts.ProjectDescriptor.Build.Pre = types.GroupAddition{Buildpacks: pre}
 
 	var impl = b.impl
 	// Instantiate the pack build client implementation

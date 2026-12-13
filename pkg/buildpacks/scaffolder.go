@@ -110,6 +110,17 @@ func PythonScaffoldingProcfile() string {
 	return "web: python -m service.main\n"
 }
 
+// sourceModesScript returns a script for use as an inline buildpack. It makes
+// the source readable by the user the function runs as, which differs from the
+// build user. Source created under a strict umask (077) is otherwise owner-only
+// in the image. Permissions are only added, never removed.
+func sourceModesScript() string {
+	return `#!/bin/sh
+set -e
+chmod -R a+rX .
+`
+}
+
 // pythonScaffoldScript returns a bash script for use as an inline buildpack.
 // The script rearranges user code into fn/ and moves pre-written scaffolding
 // from .func/build/ (populated by Scaffold) to the workspace root.

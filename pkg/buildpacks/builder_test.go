@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	pack "github.com/buildpacks/pack/pkg/client"
@@ -200,6 +202,55 @@ func TestBuild_BuilderImageExcludePatterns(t *testing.T) {
 
 // TestBuild_Envs ensures that build environment variables are interpolated and
 // provided in Build Options
+// TestBuild_SourceModes ensures every build first makes the source readable
+// by the run user, so the image does not depend on the umask the source was
+// created under. For Python it runs before the scaffolding is moved in place.
+func TestBuild_SourceModes(t *testing.T) {
+	tests := []struct {
+		runtime string
+		want    []string
+	}{
+		{"go", []string{"knative.dev/func/source-modes"}},
+		{"node", []string{"knative.dev/func/source-modes"}},
+		{"python", []string{"knative.dev/func/source-modes", "knative.dev/func/python-scaffolding"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.runtime, func(t *testing.T) {
+			root, done := Mktemp(t)
+			defer done()
+
+			var (
+				i   = &mockImpl{}
+				b   = NewBuilder(WithName(builders.Pack), WithImpl(i))
+				f   = fn.Function{Runtime: tt.runtime, Root: root, Registry: "example.com/alice"}
+				err error
+			)
+			if f, err = fn.New().Init(f); err != nil {
+				t.Fatal(err)
+			}
+
+			i.BuildFn = func(ctx context.Context, opts pack.BuildOptions) error {
+				var got []string
+				for _, bp := range opts.ProjectDescriptor.Build.Pre.Buildpacks {
+					got = append(got, bp.ID)
+				}
+				if !slices.Equal(got, tt.want) {
+					t.Fatalf("expected pre-buildpacks %v, got %v", tt.want, got)
+				}
+				script := opts.ProjectDescriptor.Build.Pre.Buildpacks[0].Script.Inline
+				if !strings.Contains(script, "chmod -R a+rX .") {
+					t.Fatalf("source-modes script does not add read permissions:\n%v", script)
+				}
+				return nil
+			}
+
+			if err := b.Build(t.Context(), f, nil); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestBuild_Envs(t *testing.T) {
 	t.Setenv("INTERPOLATE_ME", "interpolated")
 	var (
