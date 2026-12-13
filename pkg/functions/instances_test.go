@@ -116,3 +116,23 @@ func TestInstance_RemoteErrors(t *testing.T) {
 	}
 
 }
+
+// TestInstances_InvokeNotDeployed ensures invoking a function that is neither
+// running locally nor deployed reports ErrNotRunning, so the CLI can show its
+// guidance, rather than an error about the missing namespace.
+func TestInstances_InvokeNotDeployed(t *testing.T) {
+	root, rm := Mktemp(t)
+	defer rm()
+
+	client := fn.New()
+	if _, err := client.Init(fn.Function{Runtime: "go", Root: root}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []string{"", fn.EnvironmentRemote} {
+		_, _, err := client.Invoke(t.Context(), root, target, fn.NewInvokeMessage())
+		if !errors.Is(err, fn.ErrNotRunning) {
+			t.Errorf("target %q: expected ErrNotRunning, got %v", target, err)
+		}
+	}
+}
