@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/ory/viper"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"knative.dev/func/pkg/cluster"
 )
@@ -128,12 +128,9 @@ EXAMPLES
 	  $ {{rootCmdUse}} cluster create --no-cleanup
 `,
 
-		PreRunE: bindEnv("name", "retries", "serving", "eventing", "tekton",
-			"keda", "kafka", "domain", "container-engine", "namespace",
-			"pac-host", "skip-binaries",
-			"skip-registry-config", "no-cleanup"),
+		PreRunE: bindClusterEnv(clusterCreateEnvs),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg := newClusterCreateConfig()
+			cfg := newClusterCreateConfig(cmd.Flags())
 			if err := cluster.Create(cmd.Context(), cfg, cmd.OutOrStderr()); err != nil {
 				return err
 			}
@@ -177,22 +174,77 @@ EXAMPLES
 	return cmd
 }
 
-func newClusterCreateConfig() cluster.ClusterConfig {
+// clusterCreateEnvs maps each flag of 'func cluster create' to the
+// environment variable that sets it, as named in its help. The cluster
+// names are the ones hack/cluster.sh reads.
+var clusterCreateEnvs = map[string]string{
+	"name":                 "FUNC_CLUSTER_NAME",
+	"retries":              "FUNC_CLUSTER_RETRIES",
+	"serving":              "FUNC_CLUSTER_SERVING",
+	"eventing":             "FUNC_CLUSTER_EVENTING",
+	"tekton":               "FUNC_CLUSTER_TEKTON",
+	"keda":                 "FUNC_CLUSTER_KEDA",
+	"kafka":                "FUNC_CLUSTER_KAFKA",
+	"domain":               "FUNC_CLUSTER_DOMAIN",
+	"container-engine":     "FUNC_CONTAINER_ENGINE",
+	"namespace":            "FUNC_NAMESPACE",
+	"pac-host":             "FUNC_INT_PAC_HOST",
+	"skip-binaries":        "FUNC_SKIP_BINARIES",
+	"skip-registry-config": "FUNC_SKIP_REGISTRY_CONFIG",
+	"no-cleanup":           "FUNC_NO_CLEANUP",
+}
+
+// clusterDeleteEnvs is clusterCreateEnvs for 'func cluster delete'.
+var clusterDeleteEnvs = map[string]string{
+	"skip-registry-config": "FUNC_SKIP_REGISTRY_CONFIG",
+}
+
+// bindClusterEnv returns a PreRunE which sets each flag that was not given
+// on the command line from its environment variable in envs, if that is
+// set and not empty.
+//
+// The cluster commands read their flags this way instead of through
+// bindEnv: bindEnv reads FUNC_<flag> for every flag, so FUNC_KEDA or
+// FUNC_NAME set for something else would change the cluster, and the
+// FUNC_CLUSTER_* names in the help would do nothing.
+func bindClusterEnv(envs map[string]string) bindFunc {
+	return func(cmd *cobra.Command, args []string) error {
+		for name, env := range envs {
+			flag := cmd.Flags().Lookup(name)
+			if flag == nil {
+				return fmt.Errorf("no flag %q for %s", name, env)
+			}
+			val := os.Getenv(env)
+			if flag.Changed || val == "" {
+				continue
+			}
+			if err := flag.Value.Set(val); err != nil {
+				return fmt.Errorf("invalid value %q for %s: %w", val, env, err)
+			}
+		}
+		return nil
+	}
+}
+
+func newClusterCreateConfig(flags *pflag.FlagSet) cluster.ClusterConfig {
+	str := func(name string) string { v, _ := flags.GetString(name); return v }
+	boolean := func(name string) bool { v, _ := flags.GetBool(name); return v }
+	retries, _ := flags.GetInt("retries")
 	return cluster.ClusterConfig{
-		Name:                    viper.GetString("name"),
-		Domain:                  viper.GetString("domain"),
-		Serving:                 viper.GetBool("serving"),
-		Eventing:                viper.GetBool("eventing"),
-		Tekton:                  viper.GetBool("tekton"),
-		Keda:                    viper.GetBool("keda"),
-		Kafka:                   viper.GetBool("kafka"),
-		Retries:                 viper.GetInt("retries"),
-		Namespace:               viper.GetString("namespace"),
-		PacHost:                 viper.GetString("pac-host"),
-		SkipBinaries:            viper.GetBool("skip-binaries"),
-		SkipRegistryConfig:      viper.GetBool("skip-registry-config"),
-		NoCleanup:               viper.GetBool("no-cleanup"),
-		ContainerEngineOverride: viper.GetString("container-engine"),
+		Name:                    str("name"),
+		Domain:                  str("domain"),
+		Serving:                 boolean("serving"),
+		Eventing:                boolean("eventing"),
+		Tekton:                  boolean("tekton"),
+		Keda:                    boolean("keda"),
+		Kafka:                   boolean("kafka"),
+		Retries:                 retries,
+		Namespace:               str("namespace"),
+		PacHost:                 str("pac-host"),
+		SkipBinaries:            boolean("skip-binaries"),
+		SkipRegistryConfig:      boolean("skip-registry-config"),
+		NoCleanup:               boolean("no-cleanup"),
+		ContainerEngineOverride: str("container-engine"),
 		KubectlOverride:         os.Getenv("FUNC_TEST_KUBECTL"),        // override binary path
 		KindOverride:            os.Getenv("FUNC_TEST_KIND"),           // override binary path
 		GitHubActions:           os.Getenv("GITHUB_ACTIONS") == "true", // detect CI environments
@@ -238,7 +290,7 @@ EXAMPLES
 
 `,
 
-		PreRunE: bindEnv("skip-registry-config"),
+		PreRunE: bindClusterEnv(clusterDeleteEnvs),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runClusterDelete(cmd, args)
 		},
@@ -250,10 +302,11 @@ EXAMPLES
 	return cmd
 }
 
-func newClusterDeleteConfig() cluster.ClusterConfig {
+func newClusterDeleteConfig(flags *pflag.FlagSet) cluster.ClusterConfig {
+	skipRegistryConfig, _ := flags.GetBool("skip-registry-config")
 	return cluster.ClusterConfig{
 		Name:               "func",
-		SkipRegistryConfig: viper.GetBool("skip-registry-config"),
+		SkipRegistryConfig: skipRegistryConfig,
 		KubectlOverride:    os.Getenv("FUNC_TEST_KUBECTL"),
 		KindOverride:       os.Getenv("FUNC_TEST_KIND"),
 		GitHubActions:      os.Getenv("GITHUB_ACTIONS") == "true",
@@ -261,7 +314,7 @@ func newClusterDeleteConfig() cluster.ClusterConfig {
 }
 
 func runClusterDelete(cmd *cobra.Command, args []string) error {
-	cfg := newClusterDeleteConfig()
+	cfg := newClusterDeleteConfig(cmd.Flags())
 	if len(args) > 0 {
 		cfg.Name = args[0]
 	}
