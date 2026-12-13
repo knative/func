@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"syscall"
 
 	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -40,7 +39,7 @@ func ListConfigMapsNamesIfConnected(ctx context.Context, namespaceOverride strin
 		}
 
 		// connection refused
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if isConnectionRefused(err) {
 			return []string{}, nil
 		}
 

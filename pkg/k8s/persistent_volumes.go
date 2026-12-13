@@ -9,7 +9,6 @@ import (
 	"net"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -292,7 +291,7 @@ func ListPersistentVolumeClaimsNamesIfConnected(ctx context.Context, namespaceOv
 		}
 
 		// connection refused
-		if errors.Is(err, syscall.ECONNREFUSED) {
+		if isConnectionRefused(err) {
 			return []string{}, nil
 		}
 
