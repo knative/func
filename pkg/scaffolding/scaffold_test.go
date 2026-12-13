@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -67,6 +68,10 @@ func TestWrite(t *testing.T) {
 	root, done := Mktemp(t)
 	defer done()
 
+	if err = os.Symlink(".", filepath.Join(root, "probe")); err != nil {
+		t.Skipf("symlinks cannot be created on this host: %v", err)
+	}
+
 	// Write out a test implementation that will result in the InstancedHTTP
 	// signature being detected.
 	impl := `
@@ -106,13 +111,6 @@ func New() *F { return nil }
 	}
 
 	// Assert there exists a symbolic link to the source code
-	fi, err := os.Lstat(filepath.Join(out, "f"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&os.ModeSymlink == 0 {
-		t.Skip("symlinks cannot be created on this host; see TestWrite_SymlinkFallback")
-	}
 	root, err = filepath.EvalSymlinks(root) // dereference any current symlinks
 	if err != nil {
 		t.Fatal(err)
@@ -127,12 +125,11 @@ func New() *F { return nil }
 
 }
 
-// TestWrite_SymlinkFallback ensures that the function source is copied to
-// 'f' when the symlink cannot be created, as on Windows without Developer
-// Mode, leaving out .func and the output directory.
-func TestWrite_SymlinkFallback(t *testing.T) {
+// TestWrite_SymlinkError ensures that a failure to link 'f' to the function
+// source is returned, and on Windows says how to resolve it.
+func TestWrite_SymlinkError(t *testing.T) {
 	symlink = func(string, string) error { return errors.New("symlink not permitted") }
-	defer func() { symlink = os.Symlink }()
+	defer func() { symlink, goos = os.Symlink, runtime.GOOS }()
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -156,23 +153,16 @@ func New() *F { return nil }
 	if err = os.WriteFile(filepath.Join(root, "go.mod"), []byte("module foo"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.MkdirAll(filepath.Join(root, ".func"), 0755); err != nil {
-		t.Fatal(err)
-	}
 
-	out := filepath.Join(root, "out")
-	if err = Write(out, root, "go", "", fs); err != nil {
-		t.Fatal(err)
-	}
-
-	for _, name := range []string{"f.go", "go.mod"} {
-		if _, err = os.Stat(filepath.Join(out, "f", name)); err != nil {
-			t.Fatalf("expected %v to be copied to f: %v", name, err)
+	for _, g := range []string{"linux", "windows"} {
+		goos = g
+		err = Write(filepath.Join(root, "out"), root, "go", "", fs)
+		if err == nil || !strings.Contains(err.Error(), "symlink not permitted") {
+			t.Fatalf("%v: expected the symlink error, got %v", g, err)
 		}
-	}
-	for _, name := range []string{".func", "out"} {
-		if _, err = os.Stat(filepath.Join(out, "f", name)); !os.IsNotExist(err) {
-			t.Fatalf("expected %v not to be copied to f, got err %v", name, err)
+		hint := strings.Contains(err.Error(), "Developer Mode")
+		if hint != (g == "windows") {
+			t.Fatalf("%v: unexpected resolution hint in error: %v", g, err)
 		}
 	}
 }

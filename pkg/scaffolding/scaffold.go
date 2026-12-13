@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
@@ -85,28 +86,19 @@ func Write(out, src, runtime, invoke string, fs filesystem.Filesystem) (err erro
 	link := filepath.Join(out, "f")
 	_ = os.Remove(link)
 	if err = symlink(rel, link); err != nil {
-		// Creating a symlink needs Developer Mode or administrator rights on
-		// Windows. Copy the function source instead.
-		if cerr := copySource(src, out, link); cerr != nil {
-			return fmt.Errorf("error linking scaffolding to source: %w (copying it instead failed: %v)", err, cerr)
+		if goos == "windows" {
+			return fmt.Errorf("error linking scaffolding to source: %w\nCreating symlinks on Windows needs an administrator prompt or Developer Mode. Alternatively, run func in WSL", err)
 		}
+		return fmt.Errorf("error linking scaffolding to source: %w", err)
 	}
 	return nil
 }
 
-// symlink is os.Symlink, replaceable in tests.
-var symlink = os.Symlink
-
-// copySource copies the function source at src to dest, without the .func
-// directory and the scaffolding output directory out.
-func copySource(src, out, dest string) error {
-	skip := map[string]bool{".func": true}
-	if r, err := filepath.Rel(src, out); err == nil && filepath.IsLocal(r) {
-		skip[filepath.ToSlash(r)] = true
-	}
-	fs := filesystem.NewMaskingFS(func(p string) bool { return skip[p] }, filesystem.NewOsFilesystem(src))
-	return filesystem.CopyFromFS(".", dest, fs)
-}
+// symlink and goos are os.Symlink and runtime.GOOS, replaceable in tests.
+var (
+	symlink = os.Symlink
+	goos    = runtime.GOOS
+)
 
 // detectSignature returns the Signature of the source code at the given
 // location assuming a provided runtime and invocation hint.
