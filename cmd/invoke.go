@@ -107,7 +107,7 @@ EXAMPLES
 			"onvoke", "unvoke", "knvoke", "imvoke", "ihvoke", "ibvoke"},
 		PreRunE: bindEnv("path", "format", "target", "id", "source", "type",
 			"data", "content-type", "request-type", "file", "insecure",
-			"confirm", "verbose", "extension"),
+			"confirm", "verbose"),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return wrapInvokeError(runInvoke(cmd, args, newClient))
 		},
@@ -130,7 +130,7 @@ EXAMPLES
 	cmd.Flags().StringP("data", "", fn.DefaultInvokeData, "Data to send in the request. ($FUNC_DATA)")
 	cmd.Flags().StringP("file", "", "", "Path to a file to use as data. Overrides --data flag and should be sent with a correct --content-type. ($FUNC_FILE)")
 	cmd.Flags().BoolP("insecure", "i", false, "Allow insecure server connections when using SSL. ($FUNC_INSECURE)")
-	cmd.Flags().StringSliceP("extension", "e", nil, "Extensions as key=value pairs. Can be repeated. cloudevents only ($FUNC_EXTENSION)")
+	cmd.Flags().StringArrayP("extension", "e", nil, "Extensions as key=value pairs. Can be repeated. cloudevents only ($FUNC_EXTENSION)")
 	addConfirmFlag(cmd, cfg.Confirm)
 	addPathFlag(cmd)
 	addVerboseFlag(cmd, cfg.Verbose)
@@ -144,6 +144,14 @@ func runInvoke(cmd *cobra.Command, _ []string, newClient ClientFactory) (err err
 	cfg, err := newInvokeConfig()
 	if err != nil {
 		return
+	}
+	// --extension is not bound to viper, which splits array flag values on
+	// commas (https://github.com/spf13/viper/issues/380). Read the flag
+	// directly; viper still supplies $FUNC_EXTENSION when it is not set.
+	if cmd.Flags().Changed("extension") {
+		if cfg.Extensions, err = cmd.Flags().GetStringArray("extension"); err != nil {
+			return
+		}
 	}
 
 	// Load the function

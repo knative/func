@@ -225,6 +225,88 @@ func TestInvokeExtensionsReservedAttributes(t *testing.T) {
 	}
 }
 
+// TestInvokeExtensionValues ensures extension values reach the function
+// unchanged: a comma in a --extension value must not split it, and
+// $FUNC_EXTENSION is still read when the flag is not set.
+func TestInvokeExtensionValues(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		env  string // $FUNC_EXTENSION
+		want string // expected value of the "note" extension
+	}{
+		{"flag with comma", []string{"-e", "note=a,b"}, "", "a,b"},
+		{"repeated flags", []string{"-e", "other=1", "-e", "note=c"}, "", "c"},
+		{"env", nil, "note=d", "d"},
+		{"flag overrides env", []string{"-e", "note=e,f"}, "note=d", "e,f"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			if tc.env != "" {
+				t.Setenv("FUNC_EXTENSION", tc.env)
+			}
+			f, err := fn.New().Init(fn.Function{Runtime: "go", Root: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Invoke = "cloudevent"
+			if err := f.Write(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Mock Runner which records the "note" extension it receives
+			got := make(chan string, 1)
+			runner := mock.NewRunner()
+			runner.RunFn = func(ctx context.Context, f fn.Function, _ string, _ time.Duration) (job *fn.Job, err error) {
+				var (
+					l net.Listener
+					h = http.NewServeMux()
+					s = http.Server{Handler: h}
+				)
+				if l, err = net.Listen("tcp4", "127.0.0.1:"); err != nil {
+					t.Fatal(err)
+				}
+				h.HandleFunc("/", func(res http.ResponseWriter, req *http.Request) {
+					select {
+					case got <- req.Header.Get("Ce-Note"):
+					default:
+					}
+					res.WriteHeader(http.StatusAccepted)
+				})
+				go func() {
+					if err = s.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+						fmt.Fprintf(os.Stderr, "error serving: %v", err)
+					}
+				}()
+				host, port, _ := net.SplitHostPort(l.Addr().String())
+				errs := make(chan error, 10)
+				stop := func() error { _ = s.Close(); return nil }
+				return fn.NewJob(f, host, port, errs, stop, false)
+			}
+			job, err := fn.New(fn.WithRunner(runner)).Run(t.Context(), f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = job.Stop() })
+
+			cmd := NewInvokeCmd(NewClient)
+			cmd.SetArgs(tc.args)
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case v := <-got:
+				if v != tc.want {
+					t.Fatalf("expected note=%q, got %q", tc.want, v)
+				}
+			default:
+				t.Fatal("function was not invoked")
+			}
+		})
+	}
+}
+
 // TestInvoke_WrapsNotInitialized ensures invoke wraps uninitialized errors
 // through the CLI error wrapping layer instead of inline fmt.Errorf.
 func TestInvoke_WrapsNotInitialized(t *testing.T) {
