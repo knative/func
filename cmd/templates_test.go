@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -148,4 +150,33 @@ func TestTemplates_WrongRepositoryUrl(t *testing.T) {
 	cmd.SetArgs([]string{"--repository", "wrong://github.com/boson-project/repo-does-not-exist"})
 	err := cmd.Execute()
 	assert.Assert(t, err != nil)
+}
+
+// TestTemplates_FileRepository ensures a file:// repository is listed rather
+// than rejected by the HTTP check for missing repositories.
+func TestTemplates_FileRepository(t *testing.T) {
+	repo, err := filepath.Abs(filepath.Join("testdata", "repository.git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = FromTempDirectory(t)
+
+	// Three slashes keep a Windows drive letter in the path (file:///C:/...).
+	uri := "file:///" + strings.TrimPrefix(filepath.ToSlash(repo), "/")
+
+	buf := piped(t)
+	cmd := NewTemplatesCmd(NewClient)
+	cmd.SetArgs([]string{"--repository", uri})
+	err = cmd.Execute()
+	output := buf()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	expected := `LANGUAGE   TEMPLATE
+go         remote
+node       remote`
+	if d := cmp.Diff(expected, output); d != "" {
+		t.Fatalf("unexpected output (-want +got):\n%v", d)
+	}
 }

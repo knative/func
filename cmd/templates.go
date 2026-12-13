@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"text/tabwriter"
 
@@ -81,8 +82,9 @@ func runTemplates(cmd *cobra.Command, args []string, newClient ClientFactory) (e
 		return
 	}
 
-	// Simple ping to the repo to avoid subsequent errors from http package if it does not exist
-	if cfg.Repository != "" {
+	// Simple ping to an HTTP repo to report a missing one clearly. Other URIs,
+	// such as file://, are left to the client.
+	if u, err := url.Parse(cfg.Repository); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
 		res, err := http.Get(cfg.Repository)
 		if err != nil {
 			return err
