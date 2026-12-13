@@ -124,6 +124,10 @@ func wrapDescribeError(err error) error {
 		return NewErrDescribeClusterConnection(err)
 	}
 
+	if errors.Is(err, fn.ErrNotDeployed) {
+		return fmt.Errorf("%w, run 'func deploy' first", err)
+	}
+
 	return err
 }
 
