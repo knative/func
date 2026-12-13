@@ -1966,11 +1966,15 @@ func testRegistryOrImageRequired(cmdFn commandConstructor, t *testing.T) {
 
 	// If neither --registry nor --image are provided, and the client was not
 	// instantiated with a default registry, a ErrRegistryRequired is expected.
+	// The error carries the CLI guidance even though no prompt ran.
 	cmd.SetArgs([]string{}) // this explicit clearing of args may not be necessary
-	if err := cmd.Execute(); err != nil {
-		if !errors.Is(err, fn.ErrRegistryRequired) {
-			t.Fatalf("expected ErrRegistryRequired, got error: %v", err)
-		}
+	err = cmd.Execute()
+	var guided *ErrRegistryRequired
+	if !errors.As(err, &guided) || guided.Cmd != cmd.Name() || !errors.Is(err, fn.ErrRegistryRequired) {
+		t.Fatalf("expected ErrRegistryRequired with guidance, got error: %v", err)
+	}
+	if want := "func " + cmd.Name() + " --registry"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("expected guidance %q, got: %v", want, err)
 	}
 
 	// earlire test covers the --registry only case, test here that --image

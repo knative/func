@@ -159,7 +159,7 @@ EXAMPLES
 			"deployer", "expose", "registry", "registry-insecure", "registry-authfile",
 			"remote", "username", "password", "token", "verbose", "remote-storage-class"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDeploy(cmd, newClient)
+			return wrapRegistryRequiredError(runDeploy(cmd, newClient), "deploy")
 		},
 	}
 

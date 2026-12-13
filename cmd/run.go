@@ -77,7 +77,7 @@ EXAMPLES
 			"confirm", "env", "image", "path", "registry",
 			"start-timeout", "verbose", "address", "json"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runRun(cmd, newClient)
+			return wrapRegistryRequiredError(runRun(cmd, newClient), "run")
 		},
 	}
 
