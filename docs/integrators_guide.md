@@ -5,6 +5,7 @@ Developers can integrate directly with the function system using the client libr
 ## Using the Client Library
 
 To create a Client which uses the included buildpacks-based function builder, pushes to a Quay.io registry function container artifacts and deploys to a Knative enabled cluster:
+
 ```go
 package main
 
@@ -71,4 +72,3 @@ Alternatively, pass an `fkafka-runtime` binary built from
 `knative.dev/func-adapter-kafka/cmd/fkafka-runtime`, which, unlike the hidden
 command, does not leave the consumer group cleanly if the integrating process is
 killed.
-
