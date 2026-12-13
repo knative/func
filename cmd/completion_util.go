@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -110,14 +111,47 @@ func CompleteRegistryList(cmd *cobra.Command, args []string, toComplete string) 
 		return
 	}
 	registries = make([]string, 0, len(auth))
+	seen := make(map[string]struct{}, len(auth))
 	for reg := range auth {
+		reg = normalizeRegistryKey(reg)
+		if reg == "" {
+			continue
+		}
+		if _, dup := seen[reg]; dup {
+			continue
+		}
+		seen[reg] = struct{}{}
 		if strings.HasPrefix(reg, toComplete) {
 			registries = append(registries, reg)
 		}
 	}
 	sort.Strings(registries)
-	directive = cobra.ShellCompDirectiveDefault
+	directive = cobra.ShellCompDirectiveNoFileComp
 	return
+}
+
+// normalizeRegistryKey converts Docker config.json auth keys (such as
+// "https://index.docker.io/v1/" written by `docker login`) into bare registry
+// references accepted by func's --registry flag.
+func normalizeRegistryKey(reg string) string {
+	reg = strings.TrimSpace(reg)
+	if strings.Contains(reg, "://") {
+		if u, err := url.Parse(reg); err == nil && u.Host != "" {
+			if u.Host == "index.docker.io" || u.Host == "registry-1.docker.io" {
+				return "docker.io"
+			}
+			p := strings.TrimRight(u.Path, "/")
+			if p == "" || p == "/v1" || p == "/v2" {
+				return u.Host
+			}
+			return u.Host + p
+		}
+	}
+	reg = strings.TrimRight(reg, "/")
+	if reg == "index.docker.io" || reg == "index.docker.io/v1" || reg == "registry-1.docker.io" {
+		return "docker.io"
+	}
+	return reg
 }
 
 func CompleteBuilderImageList(cmd *cobra.Command, args []string, complete string) (builderImages []string, directive cobra.ShellCompDirective) {

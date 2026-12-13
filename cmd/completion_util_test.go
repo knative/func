@@ -37,7 +37,16 @@ func TestCompleteRegistryList(t *testing.T) {
 		"auths": {
 			"ghcr.io": {},
 			"quay.io": {},
-			"docker.io": {}
+			"https://index.docker.io/v1/": {}
+		}
+	}`
+	mixedConfig := `{
+		"auths": {
+			"https://index.docker.io/v1/": {},
+			"docker.io": {},
+			"index.docker.io": {},
+			"https://registry.example.com:5000/v2/": {},
+			"https://quay.io/myorg/": {}
 		}
 	}`
 
@@ -49,25 +58,39 @@ func TestCompleteRegistryList(t *testing.T) {
 		wantDirective cobra.ShellCompDirective
 	}{
 		{
-			name:          "all registries without empty entries",
+			name:          "all registries normalized without empty entries",
 			configContent: &validConfig,
 			toComplete:    "",
 			want:          []string{"docker.io", "ghcr.io", "quay.io"},
-			wantDirective: cobra.ShellCompDirectiveDefault,
+			wantDirective: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name:          "docker prefix matches normalized docker hub key",
+			configContent: &validConfig,
+			toComplete:    "docker",
+			want:          []string{"docker.io"},
+			wantDirective: cobra.ShellCompDirectiveNoFileComp,
 		},
 		{
 			name:          "prefix match",
 			configContent: &validConfig,
 			toComplete:    "ghcr",
 			want:          []string{"ghcr.io"},
-			wantDirective: cobra.ShellCompDirectiveDefault,
+			wantDirective: cobra.ShellCompDirectiveNoFileComp,
 		},
 		{
 			name:          "no prefix match",
 			configContent: &validConfig,
 			toComplete:    "nonexistent",
 			want:          []string{},
-			wantDirective: cobra.ShellCompDirectiveDefault,
+			wantDirective: cobra.ShellCompDirectiveNoFileComp,
+		},
+		{
+			name:          "deduplicates docker hub aliases and strips url schemes",
+			configContent: &mixedConfig,
+			toComplete:    "",
+			want:          []string{"docker.io", "quay.io/myorg", "registry.example.com:5000"},
+			wantDirective: cobra.ShellCompDirectiveNoFileComp,
 		},
 		{
 			name:          "missing docker config",
@@ -106,6 +129,35 @@ func TestCompleteRegistryList(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("registries = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegistryFlagCompletionRegistered(t *testing.T) {
+	home := t.TempDir()
+	setTestHome(t, home)
+	writeDockerConfig(t, home, `{"auths":{"https://index.docker.io/v1/":{},"ghcr.io":{}}}`)
+
+	cmds := []*cobra.Command{
+		NewBuildCmd(NewTestClient()),
+		NewDeployCmd(NewTestClient()),
+		NewRunCmd(NewTestClient()),
+	}
+
+	for _, cmd := range cmds {
+		t.Run(cmd.Name(), func(t *testing.T) {
+			completionFn, ok := cmd.GetFlagCompletionFunc("registry")
+			if !ok {
+				t.Fatalf("expected --registry completion function to be registered on %q", cmd.Name())
+			}
+			got, directive := completionFn(cmd, nil, "")
+			if directive != cobra.ShellCompDirectiveNoFileComp {
+				t.Fatalf("directive = %v, want %v", directive, cobra.ShellCompDirectiveNoFileComp)
+			}
+			want := []string{"docker.io", "ghcr.io"}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("registries = %#v, want %#v", got, want)
 			}
 		})
 	}
