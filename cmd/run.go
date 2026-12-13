@@ -42,9 +42,9 @@ DESCRIPTION
 	  You can build your function in a container using the Pack or S2i builders.
 	  On the contrary, non-containerized run is achieved via Host builder which
 	  will use your host OS' environment to build the function. This builder is
-	  currently enabled for Go and Python. Building defaults to using the Host
-	  builder when available. You can alter this by using the --builder flag
-	  eg: --builder=s2i.
+	  currently enabled for Go and Python. Building defaults to the Pack
+	  builder, which needs a registry to name the image. You can alter this
+	  by using the --builder flag eg: --builder=host or --builder=s2i.
 
 	Process Scaffolding
 	  This is an Experimental Feature currently available only to Go and Python
