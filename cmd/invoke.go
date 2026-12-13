@@ -234,9 +234,12 @@ func runInvoke(cmd *cobra.Command, _ []string, newClient ClientFactory) (err err
 		}
 	}
 
-	// Always print the response's default stringification
-	// Note body already includes a linebreak.
+	// Always print the response's default stringification, ending it with a
+	// linebreak when the function's response does not.
 	fmt.Fprint(cmd.OutOrStdout(), body)
+	if body != "" && !strings.HasSuffix(body, "\n") {
+		fmt.Fprintln(cmd.OutOrStdout())
+	}
 	return
 }
 
