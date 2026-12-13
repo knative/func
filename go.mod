@@ -74,7 +74,7 @@ require (
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
 	knative.dev/client/pkg v0.0.0-20261110135620-8f0ac119c59f
 	knative.dev/eventing v0.51.1-0.20261203143716-db0b85ac8fba
-	knative.dev/func-adapter-kafka v0.2.0
+	knative.dev/func-adapter-kafka v0.2.1-0.20261127013111-bf2574fa84de
 	knative.dev/hack v0.0.0-20261126142104-562bef61fc20
 	knative.dev/pkg v0.0.0-20261130212613-b55b570322fe
 	knative.dev/serving v0.51.1-0.20261201223814-418a2f78ac35

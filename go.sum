@@ -1931,8 +1931,8 @@ knative.dev/client/pkg v0.0.0-20261110135620-8f0ac119c59f h1:j701Hav5bY8FMylxUUS
 knative.dev/client/pkg v0.0.0-20261110135620-8f0ac119c59f/go.mod h1:p8wjkOsL3po53sARAu43grw0bhczR0CbCPliOk6cj6E=
 knative.dev/eventing v0.51.1-0.20261203143716-db0b85ac8fba h1:pmVWgZ2hqLajeNbAdg+Rj8BYUe0yvpECaCvh43BUOd0=
 knative.dev/eventing v0.51.1-0.20261203143716-db0b85ac8fba/go.mod h1:DQV89KumXB0ageM91DPAN8UVdManG6zzlW1UMUa95kM=
-knative.dev/func-adapter-kafka v0.2.0 h1:gDUmpHOsIfW8UtTI5PrM0Z3mxXpTQ27ATZE8fQtvyeU=
-knative.dev/func-adapter-kafka v0.2.0/go.mod h1:k4cIQcgyOtdWn3JhYjrrkQ0yv88XYaOJ9roQwmutujY=
+knative.dev/func-adapter-kafka v0.2.1-0.20261127013111-bf2574fa84de h1:k3K7Q2L3KqjbmHboBqpRdF0a+ZStdEI2m627v6A7Wzk=
+knative.dev/func-adapter-kafka v0.2.1-0.20261127013111-bf2574fa84de/go.mod h1:Z2+zJgcUKSBjNwEOOKP8XB/tvTr3RyhM3u6SF15+DMA=
 knative.dev/hack v0.0.0-20261126142104-562bef61fc20 h1:55aJzNKyWEyc2wDlL2Ztg6rQDLXvjdKPEwRSo0dHZec=
 knative.dev/hack v0.0.0-20261126142104-562bef61fc20/go.mod h1:L5RzHgbvam0u8QFHfzCX6MKxu/a/gIGEdaRBqNiVbl0=
 knative.dev/networking v0.0.0-20261127131809-ee53f45ee244 h1:pdcefvDJgBeNBpdqF6ZZGmMFCKNc/3u1z5TmNC7rOso=
