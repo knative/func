@@ -349,12 +349,14 @@ jobs:
       FUNC_CLUSTER_RETRIES: 5
       FUNC_E2E_CLEAN: false # cluster only used once
       FUNC_E2E_VERBOSE: true
-      # The keda cases needing keda on the cluster are all Route cases, and
-      # those skip here. The one keda test that does run refuses a too-long
-      # name before reaching the cluster at all. Flip to "true" if a keda test
-      # is added that needs the operator; see PR #3914 ('Insufficient cpu') for
-      # why it is off by default.
-      FUNC_CLUSTER_KEDA: "false"
+      # The keda Route cases skip here, but a keda deploy needs KEDA and its
+      # HTTP add-on on the cluster even to be refused: func deploy checks the
+      # cluster has them before anything else, so without them
+      # TestExpose_KedaRejectsLongName is refused for that and never reaches
+      # the name check it asserts. This job deploys one function at a time, so
+      # the CPU KEDA takes is not the problem it was for the Core job (PR
+      # #3914 'Insufficient cpu').
+      FUNC_CLUSTER_KEDA: "true"
     steps:
       - uses: actions/checkout@v5
       - uses: knative/actions/setup-go@main
