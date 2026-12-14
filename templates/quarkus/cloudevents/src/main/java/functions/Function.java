@@ -29,10 +29,26 @@ public class Function {
 
         // Add your business logic here
 
-        String data = input.data() == null ? "" : new String(input.data(), StandardCharsets.UTF_8);
-        System.out.println(input.type() + " from " + input.source() + ": " + data);
+        byte[] data = dataOf(input);
+        System.out.println(input.type() + " from " + input.source() + ": "
+                + new String(data, StandardCharsets.UTF_8));
         Output output = new Output("OK");
         return CloudEventBuilder.create().build(output);
+    }
+
+    /**
+     * Returns the event's data, or no bytes when it has none. Funqy throws a
+     * NullPointerException instead of returning null for an event without a
+     * body, such as a Kafka record with an empty value (a tombstone):
+     * https://github.com/quarkusio/quarkus/issues/40676
+     */
+    private static byte[] dataOf(CloudEvent<byte[]> event) {
+        try {
+            byte[] data = event.data();
+            return data == null ? new byte[0] : data;
+        } catch (NullPointerException e) {
+            return new byte[0];
+        }
     }
 
 }
