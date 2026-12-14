@@ -1939,8 +1939,8 @@ knative.dev/networking v0.0.0-20261127131809-ee53f45ee244 h1:pdcefvDJgBeNBpdqF6Z
 knative.dev/networking v0.0.0-20261127131809-ee53f45ee244/go.mod h1:CvGvNs6Bsr3LqGghG2MSqLiP2bpCtdRfK/yYOMprM+M=
 knative.dev/pkg v0.0.0-20261130212613-b55b570322fe h1:bShNw4pLUDGBpU4EoclIptbW4m0Ds/HKaqxUlZWNZLQ=
 knative.dev/pkg v0.0.0-20261130212613-b55b570322fe/go.mod h1:UIslO5VvIXlfxH0xs8mF63qE9oPYgzei7ZnRijpmULs=
-knative.dev/serving v0.51.1-0.20261201223814-418a2f78ac35 h1:DtPQFRKCfNbXHhVbXphpI7/sBFcKJHV+rJAJc+Gi76s=
-knative.dev/serving v0.51.1-0.20261201223814-418a2f78ac35/go.mod h1:Dk2UgXqdjD6qnNkkvV0XOMfqf7OacBeFwG8jsvKNBP8=
+knative.dev/serving v0.51.1-0.20261213143039-2d1171e63658 h1:Emde4Uy+ZbZKTRm8Jzsjrm25+7QLOCI4SWDvJ3IYgqE=
+knative.dev/serving v0.51.1-0.20261213143039-2d1171e63658/go.mod h1:Dk2UgXqdjD6qnNkkvV0XOMfqf7OacBeFwG8jsvKNBP8=
 pgregory.net/rapid v1.2.0 h1:keKAYRcjm+e1F0oAuU5F5+YPAWcyxNNRK2wud503Gnk=
 pgregory.net/rapid v1.2.0/go.mod h1:PY5XlDGj0+V1FCq0o192FdRhpKHGTRIWBgqjDBTrq04=
 rsc.io/binaryregexp v0.2.0/go.mod h1:qTv7/COck+e2FymRvadv62gMdZztPaShugOCi3I+8D8=

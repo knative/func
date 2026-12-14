@@ -77,7 +77,7 @@ require (
 	knative.dev/func-adapter-kafka v0.2.1-0.20261127013111-bf2574fa84de
 	knative.dev/hack v0.0.0-20261126142104-562bef61fc20
 	knative.dev/pkg v0.0.0-20261130212613-b55b570322fe
-	knative.dev/serving v0.51.1-0.20261201223814-418a2f78ac35
+	knative.dev/serving v0.51.1-0.20261213143039-2d1171e63658
 	sigs.k8s.io/controller-runtime v0.24.1
 	sigs.k8s.io/yaml v1.6.0
 )
