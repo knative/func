@@ -199,12 +199,13 @@ func TestInt_KafkaQuarkusDelivery(t *testing.T) {
 
 // installQuarkusHandlerFixture overwrites the scaffolded Quarkus handler, its
 // application.properties, and its unit test with the committed fixtures under
-// testdata/kafka_quarkus_delivery. The handler echoes received payloads (so the
-// test can assert exact delivery); the properties drop the single-function
-// export so the two @Funq methods route by CloudEvent type; the unit test is a
-// placeholder that keeps src/test compiling after the handler is replaced
-// (NativeFunctionIT extends it). func create still scaffolds everything else
-// (pom.xml, Input.java, deps).
+// testdata/kafka_quarkus_delivery, and adds the Input POJO the handler's typed
+// method binds, so the fixture does not depend on the template's own classes.
+// The handler echoes received payloads (so the test can assert exact
+// delivery); the properties drop the single-function export so the two @Funq
+// methods route by CloudEvent type; the unit test is a placeholder that keeps
+// src/test compiling after the handler is replaced (NativeFunctionIT extends
+// it). func create still scaffolds everything else (pom.xml, deps).
 func installQuarkusHandlerFixture(t *testing.T, funcDir string) {
 	t.Helper()
 	_, thisFile, _, ok := runtime.Caller(0)
@@ -215,6 +216,7 @@ func installQuarkusHandlerFixture(t *testing.T, funcDir string) {
 
 	copies := map[string]string{
 		"Function.java":          filepath.Join("src", "main", "java", "functions", "Function.java"),
+		"Input.java":             filepath.Join("src", "main", "java", "functions", "Input.java"),
 		"application.properties": filepath.Join("src", "main", "resources", "application.properties"),
 		"FunctionTest.java":      filepath.Join("src", "test", "java", "functions", "FunctionTest.java"),
 	}
