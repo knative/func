@@ -51,7 +51,7 @@ public class Function {
      * Returns the event's data, or no bytes when it has none. Funqy throws a
      * NullPointerException instead of returning null for an event without a
      * body, such as a Kafka record with an empty value (a tombstone):
-     * https://github.com/quarkusio/quarkus/issues/40676
+     * https://github.com/quarkusio/quarkus/issues/59395
      */
     private static byte[] dataOf(CloudEvent<byte[]> event) {
         try {
