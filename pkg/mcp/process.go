@@ -28,6 +28,11 @@ const tailBufferSize = 200
 // exited, for its remaining stderr output to be captured for diagnostics.
 const stderrDrainTimeout = 500 * time.Millisecond
 
+// holdReadyScan, when set, runs after the process watcher is started and
+// before the stdout scanner. Tests wait on the exited channel so the scan
+// begins only once Wait has returned. Production leaves it nil.
+var holdReadyScan func(exited <-chan struct{})
+
 // processStarter starts a long-lived background subcommand (e.g. "func
 // run") and waits for it to signal readiness: a line of JSON containing
 // non-empty "host" and "port" fields on stdout (produced by passing
@@ -84,11 +89,18 @@ func (d defaultProcessStarter) Start(ctx context.Context, subcommand string, arg
 		return cmd.Process.Signal(syscall.SIGTERM)
 	}
 
-	stdout, err := cmd.StdoutPipe()
+	// Stdout is an os.Pipe we own, for the same reason as stderr below and
+	// one more. StdoutPipe's reader sits in exec's parentIOPipes, and Wait
+	// closes it once the process exits. A scanner that has not run yet then
+	// loses whatever the process wrote: the ready line is gone and the
+	// error tail is empty, so waiting for it cannot help. A *os.File also
+	// means exec starts no copier and does not close our read end.
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		cancel()
 		return 0, "", "", nil, nil, fmt.Errorf("unable to create stdout pipe: %w", err)
 	}
+	cmd.Stdout = stdoutW
 	tail := newTailBuffer(tailBufferSize)
 
 	// Stderr is wired through an os.Pipe we own rather than handing the
@@ -102,19 +114,23 @@ func (d defaultProcessStarter) Start(ctx context.Context, subcommand string, arg
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		cancel()
-		_ = stdout.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		return 0, "", "", nil, nil, fmt.Errorf("unable to create stderr pipe: %w", err)
 	}
 	cmd.Stderr = stderrW
 
 	if err = cmd.Start(); err != nil {
 		cancel()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		_ = stderrR.Close()
 		_ = stderrW.Close()
 		return 0, "", "", nil, nil, fmt.Errorf("unable to start %q: %w", strings.Join(cmdParts, " "), err)
 	}
-	// The child holds its own copy; close ours so the reader sees EOF once
-	// the child (and anything it spawned) is gone.
+	// The child holds its own copies; close ours so each reader sees EOF
+	// once the child (and anything it spawned) is gone.
+	_ = stdoutW.Close()
 	_ = stderrW.Close()
 	stderrDone := make(chan struct{})
 	go func() {
@@ -140,7 +156,10 @@ func (d defaultProcessStarter) Start(ctx context.Context, subcommand string, arg
 	}()
 
 	ready := make(chan readyResult, 1)
-	go scanForReady(stdout, tail, ready)
+	if holdReadyScan != nil {
+		holdReadyScan(done)
+	}
+	go scanForReady(stdoutR, tail, ready)
 
 	var stopOnce sync.Once
 	stop = func() error {
