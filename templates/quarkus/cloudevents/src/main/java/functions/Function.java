@@ -5,20 +5,25 @@ import java.nio.charset.StandardCharsets;
 import io.quarkus.funqy.Funq;
 import io.quarkus.funqy.knative.events.CloudEvent;
 import io.quarkus.funqy.knative.events.CloudEventBuilder;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Your Function class
  */
 public class Function {
 
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
     /**
      * Use the Quarkus Funq extension for the function. This example
      * function returns "OK" as the response data.
      *
-     * The event's data arrives as raw bytes, whatever its content type:
-     * a plain Kafka record, for example, arrives as application/octet-stream.
-     * To bind JSON data to a class instead, declare CloudEvent&lt;YourClass&gt;;
-     * Funqy binds it only when the event's data content type is
+     * The event's data arrives as raw bytes, so the function accepts any
+     * content type: a plain Kafka record, for example, arrives as
+     * application/octet-stream, even when it holds JSON. The function reads
+     * JSON data into an Input itself. Declaring CloudEvent&lt;Input&gt;
+     * instead would make Funqy reject any event whose content type is not
      * application/json.
      *
      * @param input a CloudEvent
@@ -30,8 +35,14 @@ public class Function {
         // Add your business logic here
 
         byte[] data = dataOf(input);
-        System.out.println(input.type() + " from " + input.source() + ": "
-                + new String(data, StandardCharsets.UTF_8));
+        try {
+            Input in = MAPPER.readValue(data, Input.class);
+            System.out.println(input.type() + " from " + input.source() + ": " + in);
+        } catch (JacksonException e) {
+            // Not an Input in JSON: use the raw bytes
+            System.out.println(input.type() + " from " + input.source() + ": "
+                    + new String(data, StandardCharsets.UTF_8));
+        }
         Output output = new Output("OK");
         return CloudEventBuilder.create().build(output);
     }

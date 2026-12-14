@@ -1,11 +1,8 @@
 # Quarkus Function Developer's Guide
 
 When creating a Quarkus function using the `func` CLI, the project directory
-looks like a typical `maven` project. HTTP and Event functions have almost the
-same template structure; the Event (`cloudevents`) template has no `Input.java`,
-as its function takes the event's data as raw bytes (see
-[CloudEvent attributes](#cloudevent-attributes)). The tree below is the HTTP
-template, the default.
+looks like a typical `maven` project. Both HTTP and Event functions have the same
+template structure.
 
 ```
 ❯ func create -l quarkus fn
@@ -212,8 +209,9 @@ Note that the type parameter of `CloudEvent<T>` must satisfy the conditions desc
 Funqy reads the event's data into a type other than `byte[]` (a JavaBean such as `Purchase`, a `String`, a `Map`)
 only when the data is JSON: a binary-mode event needs the header `Content-Type: application/json`, and a
 structured-mode event a `datacontenttype` of `application/json` or none at all. Otherwise `data()` throws.
-`CloudEvent<byte[]>` gets the data as raw bytes, whatever its content type. The `cloudevents` template uses it,
-because the Kafka runtime delivers a plain Kafka record as `application/octet-stream`.
+`CloudEvent<byte[]>` gets a binary-mode event's data as raw bytes, whatever its content type. The `cloudevents`
+template uses it and reads JSON data into its `Input` class itself, because the Kafka runtime delivers a plain Kafka
+record as `application/octet-stream`, even when it holds JSON.
 
 #### Example
 

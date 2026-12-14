@@ -18,7 +18,7 @@ public class FunctionTest {
 
     @Test
     void testFunction() {
-        byte[] data = "Hello!".getBytes(StandardCharsets.UTF_8);
+        byte[] data = "{\"message\": \"Hello!\"}".getBytes(StandardCharsets.UTF_8);
         Output output = (new Function()).function(CloudEventBuilder.create().build(data)).data();
         Assertions.assertEquals("OK", output.getMessage());
     }
