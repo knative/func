@@ -2,8 +2,12 @@
 
 Welcome to your new Quarkus function project!
 
-This sample project contains a single function: `functions.Function.function()`,
-the function just returns its argument.
+This sample project contains a single function: `functions.Function.function()`.
+It takes a CloudEvent whose data arrives as raw bytes, whatever its content type
+(a plain Kafka record, for example, arrives as `application/octet-stream`),
+prints it, and returns a CloudEvent whose data is `{"message": "OK"}`.
+To bind JSON data to a class instead, declare `CloudEvent<YourClass>`;
+Funqy binds it only for events whose content type is `application/json`.
 
 ## Local execution
 Make sure that `Java 11 SDK` is installed.
