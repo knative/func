@@ -18,7 +18,8 @@ public class Function {
      * The event's data arrives as raw bytes, whatever its content type:
      * a plain Kafka record, for example, arrives as application/octet-stream.
      * To bind JSON data to a class instead, declare CloudEvent&lt;YourClass&gt;;
-     * Funqy binds it only for events whose content type is application/json.
+     * Funqy binds it only when the event's data content type is
+     * application/json.
      *
      * @param input a CloudEvent
      * @return a CloudEvent

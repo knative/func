@@ -210,7 +210,8 @@ For this purpose `Funqy` offers the generic interface `CloudEvent<T>` and a buil
 Note that the type parameter of `CloudEvent<T>` must satisfy the conditions described in [Types](#types).
 
 Funqy reads the event's data into a type other than `byte[]` (a JavaBean such as `Purchase`, a `String`, a `Map`)
-only when the data is JSON, with the content type `application/json`. For any other content type, `data()` throws.
+only when the data is JSON: a binary-mode event needs the header `Content-Type: application/json`, and a
+structured-mode event a `datacontenttype` of `application/json` or none at all. Otherwise `data()` throws.
 `CloudEvent<byte[]>` gets the data as raw bytes, whatever its content type. The `cloudevents` template uses it,
 because the Kafka runtime delivers a plain Kafka record as `application/octet-stream`.
 
