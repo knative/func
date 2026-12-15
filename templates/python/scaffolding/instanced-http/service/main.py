@@ -9,6 +9,20 @@ from func_python.http import serve
 
 logging.basicConfig(level=logging.INFO)
 
+
+def raise_nofile_limit():
+    """Raise the soft open-file limit to the hard limit when supported."""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft != resource.RLIM_INFINITY and (hard == resource.RLIM_INFINITY or soft < hard):
+            resource.setrlimit(resource.RLIMIT_NOFILE, (hard, hard))
+    except ImportError:
+        # The resource module is unavailable on some platforms (notably Windows).
+        return
+    except (AttributeError, OSError, ValueError) as exc:
+        logging.warning("Unable to raise the open-file limit: %s", exc)
+
 try:
     from function import new as handler  # type: ignore[import]
 except ImportError:
@@ -20,4 +34,5 @@ except ImportError:
 
 if __name__ == "__main__":
     logging.info("Functions middleware invoking user function")
+    raise_nofile_limit()
     serve(handler)
