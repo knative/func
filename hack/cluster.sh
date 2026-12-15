@@ -27,6 +27,7 @@ source "$(cd "$(dirname "$0")" && pwd)/component-versions.sh"
 main() {
   local max_attempts="${FUNC_CLUSTER_RETRIES:-1}"
   local attempt=0
+  local rc
 
   if [ "$max_attempts" -gt 1 ]; then
     echo "${blue}Cluster allocation will retry up to ${max_attempts} time(s)${reset}"
@@ -40,26 +41,33 @@ main() {
       echo "${blue}------------------ Attempt $attempt ------------------${reset}"
     fi
 
-    if allocate_cluster; then
+    # Run the attempt in a subshell with errexit on, so that the first
+    # command that fails ends it. Do not call allocate_cluster as an if
+    # condition or in a && or || list: bash turns errexit off inside it
+    # there, and every failed command would be ignored.
+    set +o errexit
+    ( set -o errexit; allocate_cluster )
+    rc=$?
+    set -o errexit
+
+    if [ "$rc" -eq 0 ]; then
       if [ "$max_attempts" -gt 1 ]; then
         echo "${green}------------------ Success! Cluster allocated ------------------${reset}"
       fi
       return 0
     fi
 
-    if [ "$max_attempts" -gt 1 ]; then
-      echo "${red}------------------ Allocation failed, cleaning up... ------------------${reset}"
-    fi
-
-    # Clean up the failed attempt
-    local script_dir="$(cd "$(dirname "$0")" && pwd)"
-    if [ -x "${script_dir}/delete.sh" ]; then
-      "${script_dir}/delete.sh" || true
-    fi
-
+    # Delete the failed cluster only when another attempt follows. The last
+    # one stays, for the logs CI dumps after a failure and for debugging.
     if [ "$attempt" -lt "$max_attempts" ]; then
-      echo "${yellow}------------------ Sleeping for 5 minutes before retry ------------------${reset}"
-      sleep 300
+      echo "${red}------------------ Allocation failed, cleaning up... ------------------${reset}"
+      local script_dir
+      script_dir="$(cd "$(dirname "$0")" && pwd)"
+      if [ -x "${script_dir}/delete.sh" ]; then
+        "${script_dir}/delete.sh" || true
+      fi
+      echo "${yellow}------------------ Sleeping for 30 seconds before retry ------------------${reset}"
+      sleep 30
     fi
   done
 
@@ -86,46 +94,66 @@ allocate_cluster() {
   echo "fop:  Func Operator"
   echo ""
 
+  local pids=""
+
   # Each core component is opt-out (default on). A focused job can skip the ones
   # it does not need to free the single kind node's scarce CPU/memory -- e.g. the
   # slim Kafka integration job installs only KEDA + Kafka + the registry mirror.
+  # The steps of a stream run as a list, (a; b), not as a && b: bash turns
+  # errexit off in every command of a && list but the last, so a failed
+  # step there would not stop the stream.
   if [ "${FUNC_CLUSTER_SERVING:-true}" = "true" ]; then
-    ( set -o pipefail; (serving && dns && networking) 2>&1 | sed  -e 's/^/svr /')&
+    ( set -o pipefail; (serving; dns; networking) 2>&1 | sed  -e 's/^/svr /')&
+    pids="$pids $!"
   fi
   if [ "${FUNC_CLUSTER_EVENTING:-true}" = "true" ]; then
-    ( set -o pipefail; (eventing && namespace) 2>&1 | sed  -e 's/^/evt /')&
+    ( set -o pipefail; (eventing; namespace) 2>&1 | sed  -e 's/^/evt /')&
+    pids="$pids $!"
   fi
   # The in-cluster registry backs the containerd localhost:5000 mirror (via
   # hostPort), so most jobs need it even when they do not build images.
   if [ "${FUNC_CLUSTER_REGISTRY:-true}" = "true" ]; then
     ( set -o pipefail; registry 2>&1 | sed  -e 's/^/reg /') &
+    pids="$pids $!"
   fi
   if [ "${FUNC_CLUSTER_DAPR:-true}" = "true" ]; then
     ( set -o pipefail; dapr_runtime 2>&1 | sed  -e 's/^/dpr /')&
+    pids="$pids $!"
   fi
   if [ "${FUNC_CLUSTER_TEKTON:-true}" = "true" ]; then
-    ( set -o pipefail; (tekton && pac) 2>&1 | sed  -e 's/^/tkt /')&
+    ( set -o pipefail; (tekton; pac) 2>&1 | sed  -e 's/^/tkt /')&
+    pids="$pids $!"
   fi
   # KEDA is opt-out (default on). Skipped when FUNC_CLUSTER_KEDA=false to free
   # CPU reservation for jobs that don't use it (e.g. Core/Metadata/Remote e2e).
   # FUNC_CLUSTER_KEDA is the same env var bound by `func cluster create --keda`.
   if [ "${FUNC_CLUSTER_KEDA:-true}" = "true" ]; then
-    ( set -o pipefail; (keda && keda_http_addon) 2>&1 | sed  -e 's/^/keda /')&
+    ( set -o pipefail; (keda; keda_http_addon) 2>&1 | sed  -e 's/^/keda /')&
+    pids="$pids $!"
   fi
   # Kafka (Strimzi) is opt-in (default off); only the integration-tests job needs
   # a real broker to exercise run.kafka end to end. Installing it everywhere would
   # waste scarce kind memory on jobs that never touch Kafka.
   if [ "${FUNC_CLUSTER_KAFKA:-false}" = "true" ]; then
     ( set -o pipefail; kafka 2>&1 | sed  -e 's/^/kfk /')&
+    pids="$pids $!"
   fi
   if [ "${FUNC_CLUSTER_FUNC_OPERATOR:-true}" = "true" ]; then
     ( set -o pipefail; func_operator 2>&1 | sed  -e 's/^/fop /')&
+    pids="$pids $!"
   fi
 
-  local job
-  for job in $(jobs -p); do
-    wait "$job"
+  # Wait for every install before failing, so that none from a failed
+  # attempt runs on into the next attempt's cluster. Wait on the saved
+  # pids: jobs -p no longer lists a stream that has already ended.
+  local pid failed=0
+  for pid in $pids; do
+    wait "$pid" || failed=1
   done
+  if [ "$failed" -ne 0 ]; then
+    echo "${red}Cluster configuration failed, see the errors above${reset}"
+    return 1
+  fi
 
   # Magic DNS only matters for in-cluster resolution of *.localtest.me (knative
   # routes); it is a serving concern, so skip it when serving is not installed.
@@ -205,15 +233,13 @@ serving() {
   echo "${blue}Installing Serving${reset}"
   echo "Version: ${knative_serving_version}"
 
-  $KUBECTL apply --filename "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-crds.yaml"
+  fetch "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-crds.yaml" | $KUBECTL apply -f -
 
-  sleep 2
   $KUBECTL wait --for=condition=Established --all crd --timeout=5m
 
-  curl -L -s "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-core.yaml" | $KUBECTL apply -f -
+  fetch "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-core.yaml" | $KUBECTL apply -f -
 
-  sleep 2
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=5m
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-serving --timeout=10m
 
   $KUBECTL get pod -A
   echo "${green}✅ Knative Serving${reset}"
@@ -253,19 +279,19 @@ arr2yaml() {
 
 loadbalancer() {
   echo "${blue}Installing Load Balancer (Metallb)${reset}"
-  $KUBECTL apply -f "https://raw.githubusercontent.com/metallb/metallb/v0.13.7/config/manifests/metallb-native.yaml"
-  sleep 5
-  $KUBECTL wait --namespace metallb-system \
-    --for=condition=ready pod \
-    --selector=app=metallb \
-    --timeout=300s
+  fetch "https://raw.githubusercontent.com/metallb/metallb/v0.13.7/config/manifests/metallb-native.yaml" | $KUBECTL apply -f -
+  # Wait on the workloads a manifest creates, not on their pods: kubectl
+  # apply creates the workloads before it returns, while a pod wait right
+  # after it can find no pod yet, and fail, or only some, and pass early.
+  $KUBECTL wait deployment/controller --for=condition=Available -n metallb-system --timeout=300s
+  $KUBECTL rollout status daemonset/speaker -n metallb-system --timeout=300s
 
   local kind_addr
   local kind_addr6
   local addr_array
 
-  kind_addr="$($CONTAINER_ENGINE container inspect func-control-plane | jq '.[0].NetworkSettings.Networks.kind.IPAddress' -r)"
-  kind_addr6="$($CONTAINER_ENGINE container inspect func-control-plane | jq '.[0].NetworkSettings.Networks.kind.GlobalIPv6Address' -r)"
+  kind_addr="$($CONTAINER_ENGINE container inspect func-control-plane | $JQ '.[0].NetworkSettings.Networks.kind.IPAddress' -r)"
+  kind_addr6="$($CONTAINER_ENGINE container inspect func-control-plane | $JQ '.[0].NetworkSettings.Networks.kind.GlobalIPv6Address' -r)"
 
   addr_array=()
 
@@ -314,19 +340,18 @@ networking() {
   echo "Version: ${contour_version}"
 
   echo "Installing a configured Contour."
-  curl -sSL "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/contour.yaml" \
+  fetch "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/contour.yaml" \
     | $YQ '(select(.kind == "Deployment" and .metadata.name == "contour").spec.template.spec.containers[0].args[] | select(. == "--xds-address=0.0.0.0")) = "--xds-address=::"' \
     | $YQ '(select(.kind == "Deployment" and .metadata.name == "contour").spec.template.spec.containers[0].args)
           += ["--envoy-service-http-address=::", "--envoy-service-https-address=::", "--stats-address=::"]' \
     | $KUBECTL apply -f -
 
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n contour-external --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n contour-external --timeout=10m
+  $KUBECTL rollout status daemonset/envoy -n contour-external --timeout=10m
 
   echo "Installing the Knative Contour controller."
-  $KUBECTL apply -f "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/net-contour.yaml"
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=10m
+  fetch "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/net-contour.yaml" | $KUBECTL apply -f -
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-serving --timeout=10m
 
   echo "Configuring Knative Serving to use Contour."
   $KUBECTL patch configmap/config-network \
@@ -338,10 +363,11 @@ networking() {
   $KUBECTL patch -n knative-serving cm/config-network --patch '{"data":{"domain-template":"{{.Name}}-{{.Namespace}}-ksvc.{{.Domain}}"}}'
 
   echo "Patching contour to prefer duals-tack"
-  kubectl patch -n contour-external svc/envoy --type merge --patch '{"spec":{"ipFamilyPolicy":"PreferDualStack"}}'
+  $KUBECTL patch -n contour-external svc/envoy --type merge --patch '{"spec":{"ipFamilyPolicy":"PreferDualStack"}}'
 
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n contour-external --timeout=10m
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n contour-external --timeout=10m
+  $KUBECTL rollout status daemonset/envoy -n contour-external --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-serving --timeout=10m
   echo "${green}✅ Ingress${reset}"
 }
 
@@ -350,24 +376,21 @@ eventing() {
   echo "Version: ${knative_eventing_version}"
 
   # CRDs
-  $KUBECTL apply -f "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-crds.yaml"
-  sleep 5
+  fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-crds.yaml" | $KUBECTL apply -f -
   $KUBECTL wait --for=condition=Established --all crd --timeout=5m
 
   # Core
-  curl -L -s "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-core.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
+  fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-core.yaml" | $KUBECTL apply -f -
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-eventing --timeout=10m
+  $KUBECTL rollout status statefulset/request-reply -n knative-eventing --timeout=10m
 
   # Channel
-  curl -L -s "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/in-memory-channel.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
+  fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/in-memory-channel.yaml" | $KUBECTL apply -f -
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-eventing --timeout=10m
 
   # Broker
-  curl -L -s "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/mt-channel-broker.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=5m
+  fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/mt-channel-broker.yaml" | $KUBECTL apply -f -
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-eventing --timeout=10m
 
   local -r broker_host="${FUNC_E2E_BROKER_HOST:-broker.localtest.me}"
   echo "Exposing broker at ${broker_host}"
@@ -472,7 +495,7 @@ data:
     help: "https://kind.sigs.k8s.io/docs/user/local-registry/"
 EOF
 
-  $KUBECTL wait --for=condition=Available deployment/registry -n default --timeout=5m
+  $KUBECTL wait --for=condition=Available deployment/registry -n default --timeout=10m
   echo "${green}✅ Registry${reset}"
 }
 
@@ -534,9 +557,12 @@ dapr_runtime() {
     dapr_flags="--image-registry=ghcr.io/dapr --log-as-json"
   fi
 
-  # Install Dapr Runtime
+  # Install Dapr Runtime. With the dashboard version given, dapr makes no
+  # GitHub API call to find the newest one, which GitHub refuses at times
+  # without a token.
   # shellcheck disable=SC2086
-  $DAPR init ${dapr_flags} --kubernetes --wait
+  $DAPR init ${dapr_flags} --kubernetes --wait --timeout 600 \
+    --dashboard-version "${dapr_dashboard_version}"
 
   # Enalble Redis Persistence and Pub/Sub
   #
@@ -644,10 +670,9 @@ tekton() {
   tekton_release="previous/${tekton_version}"
   namespace="${NAMESPACE:-default}"
 
-  $KUBECTL apply -f "https://storage.googleapis.com/tekton-releases/pipeline/${tekton_release}/release.yaml"
-  sleep 10
-  $KUBECTL wait pod --for=condition=Ready --timeout=180s -n tekton-pipelines -l "app=tekton-pipelines-controller"
-  $KUBECTL wait pod --for=condition=Ready --timeout=180s -n tekton-pipelines -l "app=tekton-pipelines-webhook"
+  fetch "https://storage.googleapis.com/tekton-releases/pipeline/${tekton_release}/release.yaml" | $KUBECTL apply -f -
+  $KUBECTL wait deployment/tekton-pipelines-controller deployment/tekton-pipelines-webhook \
+    --for=condition=Available -n tekton-pipelines --timeout=10m
   sleep 10
 
   # Grant permissions for Knative resources (services, routes, etc.)
@@ -697,9 +722,8 @@ pac() {
   local -r pac_ctr_host="${FUNC_INT_PAC_HOST:-pac-ctr.localtest.me}"
 
   # Install Pipelines as Code
-  $KUBECTL apply -f "https://raw.githubusercontent.com/openshift-pipelines/pipelines-as-code/release-${pac_version}/release.k8s.yaml"
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n pipelines-as-code --timeout=5m
+  fetch "https://raw.githubusercontent.com/openshift-pipelines/pipelines-as-code/release-${pac_version}/release.k8s.yaml" | $KUBECTL apply -f -
+  $KUBECTL wait deployment --all --for=condition=Available -n pipelines-as-code --timeout=10m
 
   # Install ingress for the PaC controller. This is used by VCS Webhooks.
   $KUBECTL apply -f - << EOF
@@ -732,8 +756,8 @@ magic_dns() {
   local cluster_node_addr
   local cluster_node_addr6
 
-  cluster_node_addr="$($CONTAINER_ENGINE container inspect func-control-plane | jq ".[0].NetworkSettings.Networks.kind.IPAddress" -r)"
-  cluster_node_addr6="$($CONTAINER_ENGINE container inspect func-control-plane | jq ".[0].NetworkSettings.Networks.kind.GlobalIPv6Address" -r)"
+  cluster_node_addr="$($CONTAINER_ENGINE container inspect func-control-plane | $JQ ".[0].NetworkSettings.Networks.kind.IPAddress" -r)"
+  cluster_node_addr6="$($CONTAINER_ENGINE container inspect func-control-plane | $JQ ".[0].NetworkSettings.Networks.kind.GlobalIPv6Address" -r)"
 
   local a_recs=""
   local aaaa_recs=""
@@ -765,7 +789,7 @@ localtest.me.            IN      AAAA    ${cluster_node_addr6}\n\
   coredns_ip="$($KUBECTL get pods -n kube-system -l k8s-app=kube-dns -o jsonpath='{.items[0].status.podIP}' 2>/dev/null || true)"
   if [[ "$coredns_ip" == *":"* ]] && [[ -n "$cluster_node_addr6" ]] && ! echo "$node_resolv" | grep -qE 'nameserver\s+[0-9a-fA-F]*:'; then
     local ipv4_ns
-    ipv4_ns="$(echo "$node_resolv" | grep -oP 'nameserver\s+\K[0-9.]+' | head -1)"
+    ipv4_ns="$(echo "$node_resolv" | grep -oP 'nameserver\s+\K[0-9.]+' | head -1 || true)"
     if [[ -n "$ipv4_ns" ]]; then
       echo "Node has no IPv6 nameservers — proxying DNS via socat (${cluster_node_addr6} → ${ipv4_ns})"
       $CONTAINER_ENGINE exec func-control-plane bash -c "
@@ -825,8 +849,10 @@ EOF
   }
 }
 EOF
-  sleep 1
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n kube-system --timeout=15s
+  # The deployment patch restarts coredns. Wait for that rollout, as
+  # pkg/cluster does: a wait on every kube-system pod raced with the old
+  # coredns pods as they went away.
+  $KUBECTL rollout status deployment/coredns -n kube-system --timeout=2m
 
   echo "${green}✅ Magic DNS${reset}"
 }
@@ -835,10 +861,10 @@ keda() {
   echo "${blue}Installing Keda${reset}"
   echo "Version: ${keda_version}"
 
-  $KUBECTL apply --server-side -f "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}.yaml"
-  $KUBECTL apply --server-side -f "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}-core.yaml"
+  fetch "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}.yaml" | $KUBECTL apply --server-side -f -
+  fetch "https://github.com/kedacore/keda/releases/download/${keda_version}/keda-${keda_version:1}-core.yaml" | $KUBECTL apply --server-side -f -
   echo "Waiting for Keda to become ready"
-  $KUBECTL wait deployment --all --timeout=-1s --for=condition=Available --namespace keda
+  $KUBECTL wait deployment --all --timeout=10m --for=condition=Available --namespace keda
 
   $KUBECTL get pod -n keda
   echo "${green}✅ Keda${reset}"
@@ -851,18 +877,18 @@ keda_http_addon() {
   local crds_url="https://github.com/kedacore/http-add-on/releases/download/${keda_http_addon_version}/keda-add-ons-http-${keda_http_addon_version:1}-crds.yaml"
   local addon_url="https://github.com/kedacore/http-add-on/releases/download/${keda_http_addon_version}/keda-add-ons-http-${keda_http_addon_version:1}.yaml"
 
-  $KUBECTL apply --server-side -f "${crds_url}"
+  fetch "${crds_url}" | $KUBECTL apply --server-side -f -
   if [ "${GITHUB_ACTIONS:-false}" = "true" ]; then
     echo "Installing Keda HTTP add-on with single-replica settings for CI."
-    curl -fsSL "${addon_url}" \
+    fetch "${addon_url}" \
       | $YQ '(select(.kind == "Deployment" and (.metadata.name == "keda-add-ons-http-interceptor" or .metadata.name == "keda-add-ons-http-scaler")).spec.replicas) = 1' \
       | $YQ '(select(.kind == "ScaledObject" and .metadata.name == "keda-add-ons-http-interceptor").spec.minReplicaCount) = 1' \
       | $KUBECTL apply --server-side -f -
   else
-    $KUBECTL apply --server-side -f "${addon_url}"
+    fetch "${addon_url}" | $KUBECTL apply --server-side -f -
   fi
   echo "Waiting for Keda HTTP add-on to become ready"
-  $KUBECTL wait deployment --all --timeout=-1s --for=condition=Available --namespace keda
+  $KUBECTL wait deployment --all --timeout=10m --for=condition=Available --namespace keda
 
   $KUBECTL get pod -n keda
   echo "${green}✅ Keda HTTP add-on${reset}"
@@ -879,7 +905,7 @@ kafka() {
   # operator watches its own namespace (STRIMZI_NAMESPACE via fieldRef), which is
   # where the Kafka CR below is created.
   local operator_url="https://github.com/strimzi/strimzi-kafka-operator/releases/download/${strimzi_version}/strimzi-cluster-operator-${strimzi_version}.yaml"
-  curl -sL "${operator_url}" | sed 's/namespace: myproject/namespace: kafka/' | $KUBECTL apply --server-side -n kafka -f -
+  fetch "${operator_url}" | sed 's/namespace: myproject/namespace: kafka/' | $KUBECTL apply --server-side -n kafka -f -
   echo "Waiting for the Strimzi cluster operator to become ready"
   $KUBECTL wait deployment/strimzi-cluster-operator --timeout=300s --for=condition=Available --namespace kafka
 
@@ -980,9 +1006,8 @@ func_operator() {
   echo "${blue}Installing Func Operator${reset}"
   echo "Version: ${func_operator_version}"
 
-  $KUBECTL apply --server-side -f "https://github.com/functions-dev/func-operator/releases/download/${func_operator_version}/func-operator.yaml"
-  sleep 5
-  $KUBECTL wait deployment --all --timeout=5m --for=condition=Available --namespace func-operator-system
+  fetch "https://github.com/functions-dev/func-operator/releases/download/${func_operator_version}/func-operator.yaml" | $KUBECTL apply --server-side -f -
+  $KUBECTL wait deployment --all --timeout=10m --for=condition=Available --namespace func-operator-system
 
   $KUBECTL get pod -n func-operator-system
   echo "${green}✅ Func Operator${reset}"

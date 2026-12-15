@@ -22,8 +22,22 @@ docker push "${FUNC_UTILS_IMG}"
 # This image will accept registries ending with .cluster.local as insecure (non-TLS).
 BUILDAH_IMG="$(make -C "$(dirname "$0")/.." -s --no-print-directory buildah-image)"
 go install github.com/google/go-containerregistry/cmd/crane@v0.21.5
-crane append --base="${BUILDAH_IMG}" \
-             --new_layer="$(dirname "$0")/allow-insecure.tar" \
-             --new_tag="${BUILDAH_IMG}" \
-             --output=/dev/stdout | \
-  docker exec -i func-control-plane ctr -n=k8s.io images import -
+# crane downloads the base image, and a download can break partway. It
+# writes to a file, not to a pipe into ctr, so a failed try can be run
+# again: a retry cannot take back what crane already wrote to a pipe.
+image_tar="$(mktemp)"
+trap 'rm -f "${image_tar}"' EXIT
+attempt=1
+until crane append --base="${BUILDAH_IMG}" \
+                   --new_layer="$(dirname "$0")/allow-insecure.tar" \
+                   --new_tag="${BUILDAH_IMG}" \
+                   --output="${image_tar}"; do
+  if [ "${attempt}" -ge 3 ]; then
+    echo "crane append failed ${attempt} times" >&2
+    exit 1
+  fi
+  attempt=$((attempt + 1))
+  echo "crane append failed, trying again in 10 seconds (try ${attempt} of 3)" >&2
+  sleep 10
+done
+docker exec -i func-control-plane ctr -n=k8s.io images import - < "${image_tar}"

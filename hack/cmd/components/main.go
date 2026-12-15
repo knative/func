@@ -60,6 +60,7 @@ set_versions() {
 	keda_http_addon_version="{{.KedaHTTPAddOn.Version}}"
 	func_operator_version="{{.FuncOperator.Version}}"
 	strimzi_version="{{.Strimzi.Version}}"
+	dapr_dashboard_version="{{.DaprDashboard.Version}}"
 }
 `
 )

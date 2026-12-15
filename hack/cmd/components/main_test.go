@@ -31,6 +31,7 @@ set_versions() {
 	keda_http_addon_version="v0.11.1"
 	func_operator_version="v0.2.1"
 	strimzi_version="1.3.0"
+	dapr_dashboard_version="0.15.0"
 }
 `
 
@@ -39,6 +40,9 @@ const expectedJson string = `{
 		"version": "v1.19.0",
 		"owner": "knative-extensions",
 		"repo": "net-contour"
+	},
+	"DaprDashboard": {
+		"version": "0.15.0"
 	},
 	"Eventing": {
 		"version": "v1.19.0",
@@ -107,6 +111,9 @@ func TestWrite(t *testing.T) {
 			Version: "v1.19.0",
 			Owner:   "knative-extensions",
 			Repo:    "net-contour",
+		},
+		"DaprDashboard": {
+			Version: "0.15.0",
 		},
 		"Eventing": {
 			Version: "v1.19.0",

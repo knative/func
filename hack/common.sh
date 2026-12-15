@@ -124,4 +124,26 @@ find_executable() {
   return 1
 }
 
+# fetch <url>: print the file at url. --fail makes an HTTP error a failed
+# download; without it, curl prints the error page as if it were the file.
+# curl retries any error 8 times, with pauses that double from 1 second
+# (about 4 minutes of pauses in all). A connection not made in 15 seconds,
+# or a transfer slower than 1 KB a second for a minute, counts as an error;
+# a slow download that keeps moving has no time limit. It downloads to a
+# file first: a retry cannot take back what curl already wrote to a pipe.
+# --no-progress-meter hides only the progress meter: curl still prints each
+# failed try and when it will try again.
+fetch() {
+  local file rc=0
+  file="$(mktemp)"
+  curl --fail --no-progress-meter --location \
+    --connect-timeout 15 --speed-limit 1024 --speed-time 60 \
+    --retry 8 --retry-all-errors --output "${file}" "$1" || rc=$?
+  if [ "${rc}" -eq 0 ]; then
+    cat "${file}"
+  fi
+  rm -f "${file}"
+  return "${rc}"
+}
+
 init "$@"
