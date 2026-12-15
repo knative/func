@@ -122,6 +122,10 @@ func runFakeKubectl(logDir string, args []string) int {
 		fmt.Fprintf(os.Stderr, "writing record: %v\n", err)
 		return 1
 	}
+	// The fake prints FUNC_TEST_FAKE_STDOUT on every call, so it can stand
+	// in for a command whose output the caller reads, as the container
+	// engine's inspect.
+	fmt.Print(os.Getenv("FUNC_TEST_FAKE_STDOUT"))
 	return 0
 }
 
