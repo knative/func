@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -3489,11 +3490,50 @@ func stubClusterPrecheck(t *testing.T, err error) (asked *fn.Function, deployer 
 	asked, deployer = &fn.Function{}, new(string)
 	restore := clusterPrecheck
 	t.Cleanup(func() { clusterPrecheck = restore })
-	clusterPrecheck = func(_ context.Context, f fn.Function, d string) error {
+	clusterPrecheck = func(_ context.Context, _ io.Writer, f fn.Function, d string) error {
 		*asked, *deployer = f, d
 		return err
 	}
 	return
+}
+
+// TestDeploy_ClusterPrecheckWarning ensures a warning from the cluster
+// precheck, such as a subscribed broker that does not exist yet, is shown to
+// the user and does not stop the deploy.
+func TestDeploy_ClusterPrecheckWarning(t *testing.T) {
+	root := FromTempDirectory(t)
+	if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root, Registry: TestRegistry}); err != nil {
+		t.Fatal(err)
+	}
+	const warning = `Warning: broker "default" does not exist in namespace "my-ns" yet`
+	restore := clusterPrecheck
+	t.Cleanup(func() { clusterPrecheck = restore })
+	clusterPrecheck = func(_ context.Context, w io.Writer, _ fn.Function, _ string) error {
+		fmt.Fprintln(w, warning)
+		return nil
+	}
+
+	d := mock.NewDeployer()
+	cmd := NewDeployCmd(NewTestClient(
+		fn.WithBuilder(mock.NewBuilder()),
+		fn.WithPusher(mock.NewPusher()),
+		fn.WithDeployer(d),
+		fn.WithRegistry(TestRegistry),
+	))
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--namespace", "my-ns"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !d.DeployInvoked {
+		t.Error("expected the deploy to go on after a precheck warning")
+	}
+	if !strings.Contains(out.String(), warning) {
+		t.Errorf("expected the precheck warning in the output, got:\n%s", out.String())
+	}
 }
 
 // TestDeploy_ClusterPrecheck ensures the deploy asks the cluster precheck

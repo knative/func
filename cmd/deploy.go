@@ -350,9 +350,9 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 
 	// Stop before building or creating anything if the cluster lacks
 	// something this deploy needs, such as Knative Serving for the knative
-	// deployer, or the broker a subscription names. Skipped when the cluster
-	// cannot be asked.
-	if err = clusterPrecheck(cmd.Context(), f, cfg.Deployer); err != nil {
+	// deployer. A broker a subscription names that does not exist yet is only
+	// a warning. Skipped when the cluster cannot be asked.
+	if err = clusterPrecheck(cmd.Context(), cmd.OutOrStderr(), f, cfg.Deployer); err != nil {
 		return
 	}
 

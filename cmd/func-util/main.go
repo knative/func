@@ -199,7 +199,7 @@ func deploy(ctx context.Context) error {
 
 	// The same precheck as the CLI's, which also covers a deploy the CLI did
 	// not start. Skipped when the cluster cannot be asked.
-	if err := k8s.PrecheckDeploy(ctx, f, deployer); err != nil {
+	if err := k8s.PrecheckDeploy(ctx, os.Stderr, f, deployer); err != nil {
 		return err
 	}
 

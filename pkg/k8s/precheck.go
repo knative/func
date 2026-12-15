@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -98,8 +99,8 @@ func kedaScalesHTTP(f fn.Function) bool {
 // Prechecker checks, before a deploy builds or creates anything, that the
 // cluster has the subsystems the function needs: Knative Serving for the
 // knative deployer; KEDA, and for an http trigger the KEDA HTTP add-on, for
-// the keda deployer; Knative Eventing and the brokers it subscribes to for a
-// function with subscriptions.
+// the keda deployer; Knative Eventing for a function with subscriptions. It
+// also warns about a broker a subscription names that is not there yet.
 //
 // It only discovers and reads, and creates or changes nothing. A check it
 // cannot get an answer for, because it is denied or the cluster does not
@@ -128,11 +129,20 @@ func NewPrechecker(disc discovery.DiscoveryInterface, dyn dynamic.Interface) *Pr
 }
 
 // Check returns an error naming each subsystem that deploying f with deployer
-// needs and the cluster does not have, and each broker f subscribes to that
-// is not in namespace. It returns nil when nothing is missing, or nothing
-// missing could be established.
-func (p *Prechecker) Check(ctx context.Context, f fn.Function, deployer, namespace string) error {
-	var errs []error
+// needs and the cluster does not have. The error is nil when nothing is
+// missing, or nothing missing could be established.
+//
+// A broker f subscribes to that is not in namespace is returned as a
+// warning, not an error: the deployers create the Trigger for it all the
+// same, and Knative Eventing makes the Trigger ready once the broker exists.
+// Creating the broker after the function is a valid order of work: GitOps or
+// Helm ordering, a platform team creating brokers later, or, where the
+// cluster's config-sugar enables it, Eventing creating one for the Trigger.
+func (p *Prechecker) Check(ctx context.Context, f fn.Function, deployer, namespace string) ([]string, error) {
+	var (
+		warnings []string
+		errs     []error
+	)
 	for _, r := range requirements(f, deployer) {
 		missing, err := p.lacks(r.subsystem)
 		if err != nil {
@@ -147,10 +157,12 @@ func (p *Prechecker) Check(ctx context.Context, f fn.Function, deployer, namespa
 	// be read once Eventing is known to serve them; the answer is cached.
 	if len(f.Deploy.Subscriptions) > 0 && namespace != "" {
 		if missing, err := p.lacks(knativeEventing); err == nil && len(missing) == 0 {
-			errs = append(errs, p.checkBrokers(ctx, f.Deploy.Subscriptions, namespace))
+			if w := brokersMissing(p.missingBrokers(ctx, f.Deploy.Subscriptions, namespace), namespace); w != "" {
+				warnings = append(warnings, w)
+			}
 		}
 	}
-	return errors.Join(errs...)
+	return warnings, errors.Join(errs...)
 }
 
 // lacks returns the resources of s the cluster does not serve. An error
@@ -190,10 +202,10 @@ func (p *Prechecker) lacks(s subsystem) ([]string, error) {
 	return missing, nil
 }
 
-// checkBrokers returns an error naming the brokers the subscriptions name
-// that are not in namespace. A read that is denied or fails ends the check:
-// only brokers the cluster said are not there are reported.
-func (p *Prechecker) checkBrokers(ctx context.Context, subs []fn.KnativeSubscription, namespace string) error {
+// missingBrokers returns the brokers the subscriptions name that are not in
+// namespace. A read that is denied or fails ends the check:
+// only brokers the cluster said are not there are returned.
+func (p *Prechecker) missingBrokers(ctx context.Context, subs []fn.KnativeSubscription, namespace string) []string {
 	var (
 		missing []string
 		read    = sets.New[string]()
@@ -210,23 +222,29 @@ func (p *Prechecker) checkBrokers(ctx context.Context, subs []fn.KnativeSubscrip
 			break // could not ask: skip
 		}
 	}
-	return brokersMissing(missing, namespace)
+	return missing
 }
 
-func brokersMissing(names []string, namespace string) error {
+// brokersMissing returns the warning for the brokers names, missing from
+// namespace, or "" when there are none. It says the deploy goes on, so a
+// broker that is simply not created yet does not read as a failure, and how
+// to fix a name that is wrong, which is a broker that never comes.
+func brokersMissing(names []string, namespace string) string {
 	switch len(names) {
 	case 0:
-		return nil
+		return ""
 	case 1:
-		return fmt.Errorf("broker %q not found in namespace %q: the function subscribes to it in deploy.subscriptions. "+
-			"Create the broker, or change the subscription's source", names[0], namespace)
+		return fmt.Sprintf("broker %q does not exist in namespace %q yet. The deploy goes on: the function's subscription "+
+			"to it (deploy.subscriptions) becomes ready once the broker is created. If the name is wrong, change the "+
+			"subscription's source", names[0], namespace)
 	}
 	quoted := make([]string, len(names))
 	for i, n := range names {
 		quoted[i] = strconv.Quote(n)
 	}
-	return fmt.Errorf("brokers %s not found in namespace %q: the function subscribes to them in deploy.subscriptions. "+
-		"Create the brokers, or change the subscriptions' source", strings.Join(quoted, ", "), namespace)
+	return fmt.Sprintf("brokers %s do not exist in namespace %q yet. The deploy goes on: the function's subscriptions "+
+		"to them (deploy.subscriptions) become ready once the brokers are created. If a name is wrong, change the "+
+		"subscription's source", strings.Join(quoted, ", "), namespace)
 }
 
 // precheckTimeout bounds each request PrecheckDeploy makes, so a cluster that
@@ -235,11 +253,12 @@ func brokersMissing(names []string, namespace string) error {
 const precheckTimeout = 10 * time.Second
 
 // PrecheckDeploy checks with a Prechecker that the cluster of the current
-// kubeconfig has what deploying f with deployer needs. Subscribed brokers are
-// looked for in the namespace f deploys to: f.Namespace, else the one it is
-// deployed in, else the kubeconfig's. Without a usable kubeconfig there is
-// nothing to ask: the precheck is skipped, and the deploy reports the problem.
-func PrecheckDeploy(ctx context.Context, f fn.Function, deployer string) error {
+// kubeconfig has what deploying f with deployer needs. When it does, the
+// precheck's warnings are written to w. Subscribed brokers are looked for in the namespace f deploys
+// to: f.Namespace, else the one it is deployed in, else the kubeconfig's.
+// Without a usable kubeconfig there is nothing to ask: the precheck is
+// skipped, and the deploy reports the problem.
+func PrecheckDeploy(ctx context.Context, w io.Writer, f fn.Function, deployer string) error {
 	cfg, err := GetClientConfig().ClientConfig()
 	if err != nil {
 		return nil
@@ -263,5 +282,14 @@ func PrecheckDeploy(ctx context.Context, f fn.Function, deployer string) error {
 	if namespace == "" {
 		namespace, _ = GetDefaultNamespace()
 	}
-	return NewPrechecker(disc, dyn).Check(ctx, f, deployer, namespace)
+	warnings, err := NewPrechecker(disc, dyn).Check(ctx, f, deployer, namespace)
+	if err != nil {
+		// The deploy stops: a warning that it goes on would contradict the
+		// error. The warnings come again once the error is fixed.
+		return err
+	}
+	for _, warning := range warnings {
+		fmt.Fprintf(w, "Warning: %s\n", warning)
+	}
+	return err
 }
