@@ -235,13 +235,11 @@ serving() {
 
   fetch "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-crds.yaml" | $KUBECTL apply -f -
 
-  sleep 2
   $KUBECTL wait --for=condition=Established --all crd --timeout=5m
 
   fetch "https://github.com/knative/serving/releases/download/knative-${knative_serving_version}/serving-core.yaml" | $KUBECTL apply -f -
 
-  sleep 2
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-serving --timeout=10m
 
   $KUBECTL get pod -A
   echo "${green}✅ Knative Serving${reset}"
@@ -282,11 +280,11 @@ arr2yaml() {
 loadbalancer() {
   echo "${blue}Installing Load Balancer (Metallb)${reset}"
   fetch "https://raw.githubusercontent.com/metallb/metallb/v0.13.7/config/manifests/metallb-native.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait --namespace metallb-system \
-    --for=condition=ready pod \
-    --selector=app=metallb \
-    --timeout=300s
+  # Wait on the workloads a manifest creates, not on their pods: kubectl
+  # apply creates the workloads before it returns, while a pod wait right
+  # after it can find no pod yet, and fail, or only some, and pass early.
+  $KUBECTL wait deployment/controller --for=condition=Available -n metallb-system --timeout=300s
+  $KUBECTL rollout status daemonset/speaker -n metallb-system --timeout=300s
 
   local kind_addr
   local kind_addr6
@@ -348,13 +346,12 @@ networking() {
           += ["--envoy-service-http-address=::", "--envoy-service-https-address=::", "--stats-address=::"]' \
     | $KUBECTL apply -f -
 
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n contour-external --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n contour-external --timeout=10m
+  $KUBECTL rollout status daemonset/envoy -n contour-external --timeout=10m
 
   echo "Installing the Knative Contour controller."
   fetch "https://github.com/knative/net-contour/releases/download/knative-${contour_version}/net-contour.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-serving --timeout=10m
 
   echo "Configuring Knative Serving to use Contour."
   $KUBECTL patch configmap/config-network \
@@ -368,8 +365,9 @@ networking() {
   echo "Patching contour to prefer duals-tack"
   $KUBECTL patch -n contour-external svc/envoy --type merge --patch '{"spec":{"ipFamilyPolicy":"PreferDualStack"}}'
 
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n contour-external --timeout=10m
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-serving --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n contour-external --timeout=10m
+  $KUBECTL rollout status daemonset/envoy -n contour-external --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-serving --timeout=10m
   echo "${green}✅ Ingress${reset}"
 }
 
@@ -379,23 +377,20 @@ eventing() {
 
   # CRDs
   fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-crds.yaml" | $KUBECTL apply -f -
-  sleep 5
   $KUBECTL wait --for=condition=Established --all crd --timeout=5m
 
   # Core
   fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/eventing-core.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-eventing --timeout=10m
+  $KUBECTL rollout status statefulset/request-reply -n knative-eventing --timeout=10m
 
   # Channel
   fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/in-memory-channel.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-eventing --timeout=10m
 
   # Broker
   fetch "https://github.com/knative/eventing/releases/download/knative-${knative_eventing_version}/mt-channel-broker.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n knative-eventing --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n knative-eventing --timeout=10m
 
   local -r broker_host="${FUNC_E2E_BROKER_HOST:-broker.localtest.me}"
   echo "Exposing broker at ${broker_host}"
@@ -676,9 +671,8 @@ tekton() {
   namespace="${NAMESPACE:-default}"
 
   fetch "https://storage.googleapis.com/tekton-releases/pipeline/${tekton_release}/release.yaml" | $KUBECTL apply -f -
-  sleep 10
-  $KUBECTL wait pod --for=condition=Ready --timeout=10m -n tekton-pipelines -l "app=tekton-pipelines-controller"
-  $KUBECTL wait pod --for=condition=Ready --timeout=10m -n tekton-pipelines -l "app=tekton-pipelines-webhook"
+  $KUBECTL wait deployment/tekton-pipelines-controller deployment/tekton-pipelines-webhook \
+    --for=condition=Available -n tekton-pipelines --timeout=10m
   sleep 10
 
   # Grant permissions for Knative resources (services, routes, etc.)
@@ -729,8 +723,7 @@ pac() {
 
   # Install Pipelines as Code
   fetch "https://raw.githubusercontent.com/openshift-pipelines/pipelines-as-code/release-${pac_version}/release.k8s.yaml" | $KUBECTL apply -f -
-  sleep 5
-  $KUBECTL wait pod --for=condition=Ready -l '!job-name' -n pipelines-as-code --timeout=10m
+  $KUBECTL wait deployment --all --for=condition=Available -n pipelines-as-code --timeout=10m
 
   # Install ingress for the PaC controller. This is used by VCS Webhooks.
   $KUBECTL apply -f - << EOF
@@ -1014,7 +1007,6 @@ func_operator() {
   echo "Version: ${func_operator_version}"
 
   fetch "https://github.com/functions-dev/func-operator/releases/download/${func_operator_version}/func-operator.yaml" | $KUBECTL apply --server-side -f -
-  sleep 5
   $KUBECTL wait deployment --all --timeout=10m --for=condition=Available --namespace func-operator-system
 
   $KUBECTL get pod -n func-operator-system
