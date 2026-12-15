@@ -1,5 +1,9 @@
 package functions;
 
+import io.quarkus.runtime.annotations.RegisterForReflection;
+
+// Function reads it with Jackson, so register it for native builds
+@RegisterForReflection
 public class Input {
     private String message;
 

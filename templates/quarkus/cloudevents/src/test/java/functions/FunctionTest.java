@@ -1,9 +1,12 @@
 package functions;
 
+import java.nio.charset.StandardCharsets;
+
 import io.quarkus.funqy.knative.events.CloudEventBuilder;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
-import org.hamcrest.CoreMatchers;
+import io.restassured.config.EncoderConfig;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -15,7 +18,8 @@ public class FunctionTest {
 
     @Test
     void testFunction() {
-        Output output = (new Function()).function(CloudEventBuilder.create().build(new Input("Hello!"))).data();
+        byte[] data = "{\"message\": \"Hello!\"}".getBytes(StandardCharsets.UTF_8);
+        Output output = (new Function()).function(CloudEventBuilder.create().build(data)).data();
         Assertions.assertEquals("OK", output.getMessage());
     }
 
@@ -32,6 +36,38 @@ public class FunctionTest {
                 .header("ce-source", equalTo("function"))
                 .header("ce-type", equalTo("function.output"))
                 .body("message", equalTo("OK"));
+    }
+
+    // A plain Kafka record whose data is neither JSON nor UTF-8.
+    @Test
+    public void testFunctionKafkaRecord() {
+        kafkaRecordRequest()
+                .body(new byte[] {'n', 'o', 't', ' ', 'J', 'S', 'O', 'N', 0, (byte) 0xff})
+                .post("/")
+                .then().statusCode(200)
+                .body("message", equalTo("OK"));
+    }
+
+    // A Kafka record with an empty value, such as a tombstone, arrives without a body.
+    @Test
+    public void testFunctionKafkaTombstone() {
+        kafkaRecordRequest()
+                .post("/")
+                .then().statusCode(200)
+                .body("message", equalTo("OK"));
+    }
+
+    // A request as the Kafka runtime sends it for a plain Kafka record: binary
+    // mode, with the content type sent as is, without "; charset=...".
+    private static RequestSpecification kafkaRecordRequest() {
+        return RestAssured.given()
+                .config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                        .appendDefaultContentCharsetToContentTypeIfUndefined(false)))
+                .contentType("application/octet-stream")
+                .header("ce-id", "partition:0/offset:42")
+                .header("ce-specversion", "1.0")
+                .header("ce-source", "kafka://kafka-bootstrap.kafka:9092/topic")
+                .header("ce-type", "dev.knative.kafka.event");
     }
 
 }

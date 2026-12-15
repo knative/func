@@ -2,8 +2,11 @@
 
 Welcome to your new Quarkus function project!
 
-This sample project contains a single function: `functions.Function.function()`,
-the function just returns its argument.
+This sample project contains a single function: `functions.Function.function()`.
+It takes a CloudEvent with its data as raw bytes, so it accepts any content type:
+a plain Kafka record, for example, arrives as `application/octet-stream`, even
+when it holds JSON. The function reads JSON data into an `Input`, prints it, and
+returns a CloudEvent whose data is `{"message": "OK"}`.
 
 ## Local execution
 Make sure that `Java 11 SDK` is installed.
@@ -76,7 +79,7 @@ curl -v ${URL} \
   -H "Ce-Source:cloud-event-example" \
   -H "Ce-Type:dev.knative.example" \
   -H "Ce-Specversion:1.0" \
-  -d "{\"message\": \"$(whoami)\"}\""
+  -d "{\"message\": \"$(whoami)\"}"
 ```
 
 ### HTTPie

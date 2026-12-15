@@ -51,9 +51,9 @@ import (
 // KEDA, the in-cluster registry mirror). Quarkus builds take noticeably longer
 // than Python, hence the wider timeout.
 //
-// First-run risk: Funqy binding of raw application/octet-stream data to byte[]
-// (the raw() path) is the part not verifiable offline; if the broker/sidecar/
-// Funqy versions handle octet-stream differently, this is where it surfaces.
+// The raw() path (Funqy binding application/octet-stream data to byte[]) is
+// also covered offline, by the cloudevents template's testFunctionKafkaRecord;
+// here it runs against the real broker and sidecar.
 // Redelivery-on-failure is intentionally out of scope (see the Python test).
 func TestInt_KafkaQuarkusDelivery(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute*35)
@@ -97,9 +97,9 @@ func TestInt_KafkaQuarkusDelivery(t *testing.T) {
 	}
 	runFunc(t, ctx, funcBin, funcDir, nil, "create", "-l", "quarkus", "-t", "cloudevents", funcDir)
 
-	// Replace the scaffolded handler (and the unit test that referenced its old
-	// signature) with the echo fixture, so delivery of our specific records can
-	// be verified. The stock handler only prints the whole event and returns OK.
+	// Replace the scaffolded handler (and the unit test that calls it) with the
+	// echo fixture, so delivery of our specific records can be verified. The
+	// stock handler only logs each event and returns OK.
 	installQuarkusHandlerFixture(t, funcDir)
 
 	// Configure the generated function: deploy via keda with the sidecar, invoke
