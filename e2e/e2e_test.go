@@ -10,6 +10,7 @@ package e2e
 import (
 	"bufio"
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -24,9 +25,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	fn "knative.dev/func/pkg/functions"
 
+	"github.com/cloudevents/sdk-go/v2/binding"
+	"github.com/cloudevents/sdk-go/v2/event"
+	cehttp "github.com/cloudevents/sdk-go/v2/protocol/http"
 	v1alpha1 "github.com/functions-dev/func-operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -809,6 +815,118 @@ func waitForCloudevent(t *testing.T, address string, options ...waitOption) (ok 
 
 	t.Logf("Could not validate CloudEvents function after %v (timeout %v)", time.Since(startTime).Round(time.Second), cfg.timeout)
 	return false
+}
+
+// kafkaRecordEvent returns the CloudEvent the Kafka runtime
+// (knative-extensions/func-adapter-kafka) delivers to a function for a plain
+// Kafka record, one without ce_* headers: the record's bytes as
+// application/octet-stream data, of type dev.knative.kafka.event, with the
+// record's coordinates in extensions. It is a copy of kafkaMessageToEvent in
+// that repository's kafka/consumer.go, which is not exported, at the version
+// of knative.dev/func-adapter-kafka in go.mod: check it again when that
+// version changes.
+func kafkaRecordEvent(brokers, topic string, partition int32, offset int64, timestamp time.Time, key, value []byte) event.Event {
+	e := event.New()
+	e.SetSpecVersion("1.0")
+	e.SetID(fmt.Sprintf("partition:%d/offset:%d", partition, offset))
+	e.SetSource(fmt.Sprintf("kafka://%s/%s", brokers, topic))
+	e.SetType("dev.knative.kafka.event")
+	e.SetTime(timestamp)
+	_ = e.SetData("application/octet-stream", value)
+	e.SetExtension("kafkatopic", topic)
+	e.SetExtension("kafkapartition", partition)
+	e.SetExtension("kafkaoffset", strconv.FormatInt(offset, 10))
+	if len(key) > 0 {
+		e.SetExtension("kafkakey", base64.StdEncoding.EncodeToString(key))
+		if kafkaKeyHeaderSafe(key) {
+			e.SetSubject(string(key))
+		}
+	}
+	return e
+}
+
+// kafkaKeyHeaderSafe reports whether the Kafka runtime sets a record's key as
+// the event's subject: only a key that is valid UTF-8 with no control
+// characters, which can go in a header as it is. It mirrors keyHeaderSafe in
+// the runtime's kafka/consumer.go.
+func kafkaKeyHeaderSafe(key []byte) bool {
+	if !utf8.Valid(key) {
+		return false
+	}
+	for _, r := range string(key) {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+// assertAcceptsKafkaRecordEvent fails the test unless the function at address
+// answers with a 2xx to the CloudEvent the Kafka runtime delivers for a plain
+// Kafka record (see kafkaRecordEvent), sent as the runtime sends it: in binary
+// mode, its data a payload that is neither JSON nor UTF-8. The runtime commits
+// a record only once the function answers it with a 2xx, and by default
+// retries without limit, so a function that rejects this event blocks its
+// partition. Only the status is checked, as the runtime ignores the response.
+//
+// Call it once the function is up (waitFor). It retries, for a minute, only
+// while the function cannot be reached or the platform answers for it (502,
+// 503, 504); any other answer that is not a 2xx fails the test at once.
+func assertAcceptsKafkaRecordEvent(t *testing.T, address string) {
+	t.Helper()
+	const (
+		timeout  = time.Minute
+		interval = 2 * time.Second
+	)
+	// A text key, so the event carries a subject as well as kafkakey.
+	key := []byte("func-e2e-key")
+	// A record value as a binary format (Avro, Protobuf) would give: not
+	// JSON, and not valid UTF-8.
+	value := []byte("func e2e kafka record, not JSON: \x00\x01\xfe\xff")
+	e := kafkaRecordEvent("kafka-bootstrap.kafka:9092", "func-e2e-topic", 0, 42,
+		time.Now().UTC().Truncate(time.Millisecond), key, value)
+	// The runtime validates each event before it sends it.
+	if err := e.Validate(); err != nil {
+		t.Fatalf("the Kafka record event is not valid: %v", err)
+	}
+
+	client := httpClient(t)
+	deadline := time.Now().Add(timeout)
+	for attempt := 1; ; attempt++ {
+		req, err := http.NewRequest(http.MethodPost, address, nil)
+		if err != nil {
+			t.Fatalf("error creating request: %v", err)
+		}
+		if err := cehttp.WriteRequest(binding.WithForceBinary(t.Context()), (*binding.EventMessage)(&e), req); err != nil {
+			t.Fatalf("error encoding the Kafka record event: %v", err)
+		}
+
+		var retry string
+		res, err := client.Do(req)
+		if err != nil {
+			retry = err.Error()
+		} else {
+			body, _ := io.ReadAll(res.Body)
+			res.Body.Close()
+			switch {
+			case res.StatusCode >= 200 && res.StatusCode < 300:
+				t.Logf("Function accepted the Kafka record event (status %d)", res.StatusCode)
+				return
+			case res.StatusCode == http.StatusBadGateway, res.StatusCode == http.StatusServiceUnavailable, res.StatusCode == http.StatusGatewayTimeout:
+				retry = fmt.Sprintf("status %d: %s", res.StatusCode, body)
+			default:
+				t.Fatalf("function rejected the CloudEvent the Kafka runtime delivers for a plain Kafka record (type %s, %s data), "+
+					"which would block the record's partition: status %d, response: %s",
+					e.Type(), e.DataContentType(), res.StatusCode, body)
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("function did not answer the CloudEvent the Kafka runtime delivers for a plain Kafka record "+
+				"after %d attempts in %v; last: %s", attempt, timeout, retry)
+		}
+		t.Logf("Kafka record event not delivered (attempt %d), retrying: %s", attempt, retry)
+		time.Sleep(interval)
+	}
 }
 
 // waitFor an endpoint to return an OK response which includes the given
