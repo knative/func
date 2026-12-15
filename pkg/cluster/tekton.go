@@ -22,17 +22,10 @@ func installTekton(ctx context.Context, cfg ClusterConfig, out io.Writer) error 
 	}
 
 	if err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "--timeout=180s",
-		"-n", "tekton-pipelines", "-l", "app=tekton-pipelines-controller"); err != nil {
-		return fmt.Errorf("waiting for tekton controller: %w", err)
-	}
-
-	if err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "--timeout=180s",
-		"-n", "tekton-pipelines", "-l", "app=tekton-pipelines-webhook"); err != nil {
-		return fmt.Errorf("waiting for tekton webhook: %w", err)
+		cfg.kubectl(), "wait",
+		"deployment/tekton-pipelines-controller", "deployment/tekton-pipelines-webhook",
+		"--for=condition=Available", "-n", "tekton-pipelines", "--timeout=10m"); err != nil {
+		return fmt.Errorf("waiting for tekton: %w", err)
 	}
 
 	// RBAC bindings (apply for idempotency)
@@ -108,10 +101,7 @@ func installPAC(ctx context.Context, cfg ClusterConfig, out io.Writer) error {
 		return fmt.Errorf("applying PAC: %w", err)
 	}
 
-	if err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "-l", "!job-name",
-		"-n", "pipelines-as-code", "--timeout=5m"); err != nil {
+	if err := waitDeployments(ctx, out, cfg, "pipelines-as-code", "10m"); err != nil {
 		return fmt.Errorf("waiting for PAC: %w", err)
 	}
 
