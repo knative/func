@@ -3,6 +3,7 @@ package k8s
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,18 +23,21 @@ import (
 
 type testPodWatcher struct {
 	ch       chan watch.Event
+	stopped  chan struct{}
 	stopOnce sync.Once
 }
 
 func newTestPodWatcher(buf int) *testPodWatcher {
 	return &testPodWatcher{
-		ch: make(chan watch.Event, buf),
+		ch:      make(chan watch.Event, buf),
+		stopped: make(chan struct{}),
 	}
 }
 
 func (w *testPodWatcher) Stop() {
 	w.stopOnce.Do(func() {
 		close(w.ch)
+		close(w.stopped)
 	})
 }
 
@@ -41,15 +45,16 @@ func (w *testPodWatcher) ResultChan() <-chan watch.Event {
 	return w.ch
 }
 
-func multiContainerPod(name, image string) *corev1.Pod {
-	pod := runningPod(name, image)
-	pod.Spec.Containers = append(pod.Spec.Containers,
-		corev1.Container{Name: "queue-proxy", Image: "example.com/queue-proxy:v1"})
-	pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{
-		Name:  "queue-proxy",
-		State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
-	})
-	return pod
+type blockingStreamWriter struct {
+	startedOnce sync.Once
+	started     chan struct{}
+	ctx         context.Context
+}
+
+func (w *blockingStreamWriter) Write(p []byte) (int, error) {
+	w.startedOnce.Do(func() { close(w.started) })
+	<-w.ctx.Done()
+	return 0, w.ctx.Err()
 }
 
 func TestGetPodLogs_ClientCreationError(t *testing.T) {
@@ -65,72 +70,48 @@ func TestGetPodLogs_ClientCreationError(t *testing.T) {
 	}
 }
 
-func TestGetPodLogs_StreamsAndResolvesEmptyContainer(t *testing.T) {
-	client := fake.NewClientset(multiContainerPod("pod-a", "example.com/img:v1"))
+func TestEmptyContainerRejected(t *testing.T) {
+	want := `no matching pod has a container "", only user-container`
 
-	logs, err := getPodLogs(t.Context(), client, "default", "pod-a", "")
-	if err != nil {
-		t.Fatalf("unexpected error with empty container: %v", err)
-	}
-	if logs != fakeLogs {
-		t.Errorf("expected %q, got %q", fakeLogs, logs)
-	}
-
-	podLogOpts := requestedPodLogOptions(t, client)
-	if podLogOpts.Container != "user-container" {
-		t.Errorf("expected resolved container %q, got %q", "user-container", podLogOpts.Container)
-	}
-}
-
-func TestEmptyContainerSelectsFirstAndSendsContainerName(t *testing.T) {
 	t.Run("snapshot", func(t *testing.T) {
-		client := fake.NewClientset(
-			multiContainerPod("pod-a", "example.com/img:v1"),
-			multiContainerPod("pod-b", "example.com/img:v2"),
-		)
+		client := fake.NewClientset(runningPod("pod-a", "example.com/img:v1"))
+		opts := snapshotOpts()
+		opts.Container = ""
 
-		opts := PodLogsOptions{
-			Namespace:     "default",
-			LabelSelector: "app=test",
-			Image:         "example.com/img:v2",
-		}
-
-		out := &bytes.Buffer{}
-		if err := snapshotPodLogs(t.Context(), client, "default", opts, out); err != nil {
-			t.Fatalf("snapshotPodLogs failed: %v", err)
-		}
-		if got := requestedPodLogOptions(t, client).Container; got != "user-container" {
-			t.Errorf("expected resolved container %q, got %q", "user-container", got)
-		}
-		if want := fakeLogs + "\n"; out.String() != want {
-			t.Errorf("expected %q, got %q", want, out.String())
+		err := snapshotPodLogs(t.Context(), client, "default", opts, &bytes.Buffer{})
+		if err == nil || err.Error() != want {
+			t.Fatalf("expected %q, got %v", want, err)
 		}
 	})
 
 	t.Run("follow", func(t *testing.T) {
-		pod := multiContainerPod("pod-a", "example.com/img:v1")
-		client := fake.NewClientset(pod)
+		client := fake.NewClientset(runningPod("pod-a", "example.com/img:v1"))
+		opts := snapshotOpts()
+		opts.Container = ""
+		opts.Follow = true
+
+		err := followPodLogs(t.Context(), client, "default", opts, &bytes.Buffer{})
+		if err == nil || err.Error() != want {
+			t.Fatalf("expected %q, got %v", want, err)
+		}
+	})
+
+	t.Run("follow on scale-up", func(t *testing.T) {
+		client := fake.NewClientset()
 		w := newTestPodWatcher(2)
 		client.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) {
 			return true, w, nil
 		})
-		w.ch <- watch.Event{Type: watch.Added, Object: pod}
+		w.ch <- watch.Event{Type: watch.Added, Object: runningPod("pod-a", "example.com/img:v1")}
 		w.Stop()
 
-		opts := PodLogsOptions{
-			Namespace:     "default",
-			LabelSelector: "app=test",
-			Follow:        true,
-		}
-		out := &bytes.Buffer{}
-		if err := followPodLogs(t.Context(), client, "default", opts, out); err != nil {
-			t.Fatalf("followPodLogs failed: %v", err)
-		}
-		if got := requestedPodLogOptions(t, client).Container; got != "user-container" {
-			t.Errorf("expected resolved container %q, got %q", "user-container", got)
-		}
-		if out.String() != fakeLogs {
-			t.Errorf("expected %q, got %q", fakeLogs, out.String())
+		opts := snapshotOpts()
+		opts.Container = ""
+		opts.Follow = true
+
+		err := followPodLogs(t.Context(), client, "default", opts, &bytes.Buffer{})
+		if err == nil || err.Error() != want {
+			t.Fatalf("expected %q, got %v", want, err)
 		}
 	})
 }
@@ -178,17 +159,104 @@ func TestFollowPodLogs_UnexpectedWatchObjectAndWatchError(t *testing.T) {
 			Type: watch.Error,
 			Object: &metav1.Status{
 				Status:  metav1.StatusFailure,
-				Reason:  metav1.StatusReasonForbidden,
-				Message: "pods watch forbidden",
-				Code:    403,
+				Reason:  metav1.StatusReasonExpired,
+				Message: "too old resource version",
+				Code:    410,
 			},
 		}
+		w.Stop()
 
 		opts := snapshotOpts()
 		opts.Follow = true
 		err := followPodLogs(t.Context(), client, "default", opts, &bytes.Buffer{})
 		if err == nil || !strings.Contains(err.Error(), "watch error") {
 			t.Fatalf("expected watch error, got: %v", err)
+		}
+	})
+
+	t.Run("cancel with no pods is not an error", func(t *testing.T) {
+		client := fake.NewClientset()
+		w := newTestPodWatcher(2)
+		client.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) {
+			return true, w, nil
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		w.ch <- watch.Event{
+			Type: watch.Error,
+			Object: &metav1.Status{
+				Status:  metav1.StatusFailure,
+				Message: "unable to decode an event from the watch stream: context canceled",
+			},
+		}
+		w.Stop()
+
+		opts := snapshotOpts()
+		opts.Follow = true
+		err := followPodLogs(ctx, client, "default", opts, &bytes.Buffer{})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled follow returned %q; expected nil or context.Canceled", err)
+		}
+	})
+
+	t.Run("watch error is not masked by later context cancellation", func(t *testing.T) {
+		client := fake.NewClientset()
+		w := newTestPodWatcher(4)
+		client.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) {
+			return true, w, nil
+		})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		out := &blockingStreamWriter{
+			started: make(chan struct{}),
+			ctx:     ctx,
+		}
+		opts := snapshotOpts()
+		opts.Follow = true
+
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- followPodLogs(ctx, client, "default", opts, out)
+		}()
+
+		pod := runningPod("pod-a", "example.com/img:v1")
+		pod.UID = types.UID("uid-1")
+		w.ch <- watch.Event{Type: watch.Added, Object: pod}
+
+		select {
+		case <-out.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for stream to start")
+		}
+
+		w.ch <- watch.Event{
+			Type: watch.Error,
+			Object: &metav1.Status{
+				Status:  metav1.StatusFailure,
+				Reason:  metav1.StatusReasonExpired,
+				Message: "too old resource version",
+				Code:    410,
+			},
+		}
+
+		// Wait until followPodLogs handles the watch.Error and stops w while
+		// ctx is still active, then cancel active streams.
+		select {
+		case <-w.stopped:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for watch to stop after watch.Error")
+		}
+		cancel()
+
+		err := <-errCh
+		if err == nil || !strings.Contains(err.Error(), "too old resource version") {
+			t.Fatalf("expected watch error to surface, got: %v", err)
+		}
+		if errors.Is(err, context.Canceled) {
+			t.Fatalf("expected watch error not to wrap context.Canceled, got: %v", err)
 		}
 	})
 }
@@ -282,6 +350,66 @@ func TestFollowPodLogs_DedupAndContainerRestarts(t *testing.T) {
 	}
 	if want := fakeLogs + fakeLogs + fakeLogs; out.String() != want {
 		t.Errorf("expected %q, got %q", want, out.String())
+	}
+}
+
+func TestFollowPodLogs_RetriesAfterStreamError(t *testing.T) {
+	client := fake.NewClientset()
+	w := newTestPodWatcher(4)
+	client.PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) {
+		return true, w, nil
+	})
+
+	// The first log request fails, later ones stream.
+	var logCalls atomic.Int32
+	client.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() == "log" && logCalls.Add(1) == 1 {
+			return true, nil, errors.New("stream broke")
+		}
+		return false, nil, nil
+	})
+
+	pod := runningPod("pod-a", "example.com/img:v1")
+	pod.UID = "uid-1"
+	pod.Status.ContainerStatuses[0].ContainerID = "containerd://c1"
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	out := &SynchronizedBuffer{}
+	opts := snapshotOpts()
+	opts.Follow = true
+
+	copyDone := make(chan string, 4)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- followPodLogsWithNotify(ctx, client, "default", opts, out, func(key string) {
+			copyDone <- key
+		})
+	}()
+
+	wait := func(what string) {
+		select {
+		case <-copyDone:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+
+	w.ch <- watch.Event{Type: watch.Added, Object: pod}
+	wait("the failed stream")
+
+	// The next event for the same container instance must stream it again.
+	w.ch <- watch.Event{Type: watch.Modified, Object: pod}
+	wait("the retried stream")
+
+	w.Stop()
+	<-errCh
+	if n := logCalls.Load(); n != 2 {
+		t.Errorf("expected 2 log requests (failed, retried), got %d", n)
+	}
+	if out.String() != fakeLogs {
+		t.Errorf("expected %q, got %q", fakeLogs, out.String())
 	}
 }
 

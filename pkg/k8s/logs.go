@@ -35,13 +35,9 @@ func GetPodLogs(ctx context.Context, namespace, podName, containerName string) (
 }
 
 func getPodLogs(ctx context.Context, client kubernetes.Interface, namespace, podName, containerName string) (string, error) {
-	podLogOpts := corev1.PodLogOptions{
-		Container: containerName,
-	}
-	if podLogOpts.Container == "" {
-		if pod, err := client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{}); err == nil && len(pod.Spec.Containers) > 0 {
-			podLogOpts.Container = pod.Spec.Containers[0].Name
-		}
+	podLogOpts := corev1.PodLogOptions{}
+	if containerName != "" {
+		podLogOpts.Container = containerName
 	}
 
 	request := client.CoreV1().Pods(namespace).GetLogs(podName, &podLogOpts)
@@ -186,9 +182,7 @@ func snapshotPodLogs(ctx context.Context, client kubernetes.Interface, namespace
 		// Lines of a pod are always terminated, such that the logs of the next
 		// pod do not continue the last line of the previous.
 		w := &linePrefixer{out: out, prefix: []byte(prefix)}
-		podOpts := opts
-		podOpts.Container = targetContainerName(pod, opts.Container)
-		if err = copyPodLogs(ctx, client, namespace, pod.Name, podOpts, w); err != nil {
+		if err = copyPodLogs(ctx, client, namespace, pod.Name, opts, w); err != nil {
 			// A pod can, for example, be evicted between listing and reading.
 			// Gather what remains rather than discarding it.
 			errs = append(errs, err)
@@ -252,10 +246,14 @@ func followPodLogsWithNotify(ctx context.Context, client kubernetes.Interface, n
 
 	for event := range w.ResultChan() {
 		if event.Type == watch.Error {
-			if event.Object != nil {
-				watchErr = fmt.Errorf("watch error: %w", apierrors.FromObject(event.Object))
-			} else {
-				watchErr = errors.New("watch error")
+			// Cancelling ctx also ends the watch with an error event.  That is
+			// how following stops, not a failure.
+			if ctx.Err() == nil {
+				if event.Object != nil {
+					watchErr = fmt.Errorf("watch error: %w", apierrors.FromObject(event.Object))
+				} else {
+					watchErr = errors.New("watch error")
+				}
 			}
 			// Stop watching on watch error, but allow active streams bound to
 			// ctx to finish rather than cutting off in-flight logs.
@@ -285,9 +283,8 @@ func followPodLogsWithNotify(ctx context.Context, client kubernetes.Interface, n
 			// A restarted container gets a new ID; key on it too so its new
 			// instance is streamed while status updates of the same instance
 			// are not replayed.
-			target := targetContainerName(*pod, opts.Container)
 			for _, cs := range pod.Status.ContainerStatuses {
-				if cs.Name == target && cs.ContainerID != "" {
+				if cs.Name == opts.Container && cs.ContainerID != "" {
 					podKey += "/" + cs.ContainerID
 					break
 				}
@@ -301,11 +298,9 @@ func followPodLogsWithNotify(ctx context.Context, client kubernetes.Interface, n
 
 				// Capture pod name and key for the goroutine.
 				podName := pod.Name
-				podOpts := opts
-				podOpts.Container = target
 				key := podKey
 				eg.Go(func() error {
-					copyErr := copyPodLogs(ctx, client, namespace, podName, podOpts, safeOut)
+					copyErr := copyPodLogs(ctx, client, namespace, podName, opts, safeOut)
 					if copyErr != nil {
 						processedMu.Lock()
 						delete(processed, key)
@@ -324,7 +319,9 @@ func followPodLogsWithNotify(ctx context.Context, client kubernetes.Interface, n
 
 	err = eg.Wait()
 	if watchErr != nil {
-		if err != nil {
+		// Streams end with context.Canceled when following stops.  Joined to
+		// it, the watch error would be dropped as a cancellation.
+		if err != nil && !errors.Is(err, context.Canceled) {
 			return errors.Join(watchErr, fmt.Errorf("error while gathering logs: %w", err))
 		}
 		return watchErr
@@ -406,30 +403,11 @@ func (l *linePrefixer) terminate() error {
 	return nil
 }
 
-// targetContainerName returns containerName if non-empty, otherwise the name of
-// the pod's first container (matching Kubernetes single/default container selection).
-func targetContainerName(pod corev1.Pod, containerName string) string {
-	if containerName != "" {
-		return containerName
-	}
-	if len(pod.Spec.Containers) > 0 {
-		return pod.Spec.Containers[0].Name
-	}
-	if len(pod.Status.ContainerStatuses) > 0 {
-		return pod.Status.ContainerStatuses[0].Name
-	}
-	return ""
-}
-
 // mayReadLogs returns whether the given container of the pod has produced logs
 // which can be read.
 func mayReadLogs(pod corev1.Pod, containerName string) bool {
-	target := targetContainerName(pod, containerName)
-	if target == "" {
-		return false
-	}
 	for _, status := range pod.Status.ContainerStatuses {
-		if status.Name == target {
+		if status.Name == containerName {
 			return status.State.Running != nil || status.State.Terminated != nil
 		}
 	}
@@ -440,9 +418,6 @@ func mayReadLogs(pod corev1.Pod, containerName string) bool {
 // are pods but none of them runs the given container.  Such pods have not
 // scaled to zero: the container was misnamed, and its logs will never appear.
 func checkContainer(pods []corev1.Pod, container string) error {
-	if container == "" {
-		return nil
-	}
 	names := containerNames(pods)
 	if len(names) > 0 && !slices.Contains(names, container) {
 		return fmt.Errorf("no matching pod has a container %q, only %s", container, strings.Join(names, ", "))
@@ -465,12 +440,8 @@ func containerNames(pods []corev1.Pod) []string {
 
 // containerImage returns the image of the given container of the pod.
 func containerImage(pod corev1.Pod, containerName string) string {
-	target := targetContainerName(pod, containerName)
-	if target == "" {
-		return ""
-	}
 	for _, ctr := range pod.Spec.Containers {
-		if ctr.Name == target {
+		if ctr.Name == containerName {
 			return ctr.Image
 		}
 	}
