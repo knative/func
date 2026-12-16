@@ -14,7 +14,7 @@
  * @param {object} body - The request body if any.
  * @returns {object} HTTP response object.
  *
- * See: https://github.com/knative/func/blob/main/docs/function-developers/nodejs.md#the-context-object
+ * See: https://github.com/knative/func/blob/main/docs/function-templates/nodejs.md#the-context-object
  */
 const handle = async (context, body) => {
   // YOUR CODE HERE
