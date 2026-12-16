@@ -42,7 +42,7 @@ concurrency:
 
 # Global version definitions
 env:
-  PYTHON_VERSION: "3.10"
+  PYTHON_VERSION: "3.11"
   NODE_VERSION: "20"
   JAVA_VERSION: "21"
   JAVA_DISTRIBUTION: "temurin"

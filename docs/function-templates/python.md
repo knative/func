@@ -105,6 +105,8 @@ def ready(self):
 
 ### Running Your Function
 
+The host builder uses the Python on your machine, which must be 3.11 or later.
+
 ```bash
 # Build and run on the host (not in a container)
 func run --builder=host
@@ -163,7 +165,7 @@ async handler.
 It's best practice to use a virtual environment to isolate your function's dependencies:
 
 ```bash
-# Create a virtual environment (Python 3.3+)
+# Create a virtual environment (Python 3.11+)
 python3 -m venv venv
 
 # Activate the virtual environment
