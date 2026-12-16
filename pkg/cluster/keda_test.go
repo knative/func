@@ -197,7 +197,7 @@ func TestInstallKedaHTTPAddon(t *testing.T) {
 			wantSeq := [][]string{
 				{"apply", "--server-side", "-f", "-"},
 				{"apply", "--server-side", "-f", "-"},
-				{"wait", "deployment", "--all", "--timeout=-1s", "--for=condition=Available", "--namespace", "keda"},
+				waitDeploymentsArgs("keda", "10m"),
 				{"get", "pod", "-n", "keda"},
 			}
 			if len(calls) != len(wantSeq) {

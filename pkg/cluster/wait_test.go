@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -15,9 +16,10 @@ import (
 // pods, right after the apply: kubectl apply creates the workloads before
 // it returns, but not their pods.
 
-// serveKnativeReleases points the Knative release URLs at a test server
-// that answers the given paths with a small manifest, and others with 404.
-func serveKnativeReleases(t *testing.T, paths ...string) {
+// serveReleases points the release URLs that start from baseURL at a test
+// server that answers the given paths with a small manifest, and others
+// with 404.
+func serveReleases(t *testing.T, baseURL *string, paths ...string) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !slices.Contains(paths, r.URL.Path) {
@@ -28,9 +30,9 @@ func serveKnativeReleases(t *testing.T, paths ...string) {
 	}))
 	t.Cleanup(srv.Close)
 
-	orig := knativeReleaseBaseURL
-	knativeReleaseBaseURL = srv.URL
-	t.Cleanup(func() { knativeReleaseBaseURL = orig })
+	orig := *baseURL
+	*baseURL = srv.URL
+	t.Cleanup(func() { *baseURL = orig })
 }
 
 // assertKubectlCalls checks the args of the recorded kubectl calls.
@@ -77,7 +79,7 @@ func TestInstallLoadBalancer_WaitsOnWorkloads(t *testing.T) {
 }
 
 func TestInstallServing_WaitsOnDeployments(t *testing.T) {
-	serveKnativeReleases(t, "/serving/releases/download/knative-"+servingVersion+"/serving-core.yaml")
+	serveReleases(t, &knativeReleaseBaseURL, "/serving/releases/download/knative-"+servingVersion+"/serving-core.yaml")
 	cfg, logDir := fakeKubectl(t)
 
 	var out bytes.Buffer
@@ -95,7 +97,7 @@ func TestInstallServing_WaitsOnDeployments(t *testing.T) {
 }
 
 func TestInstallNetworking_WaitsOnWorkloads(t *testing.T) {
-	serveKnativeReleases(t, "/net-contour/releases/download/knative-"+contourVersion+"/contour.yaml")
+	serveReleases(t, &knativeReleaseBaseURL, "/net-contour/releases/download/knative-"+contourVersion+"/contour.yaml")
 	cfg, logDir := fakeKubectl(t)
 
 	var out bytes.Buffer
@@ -120,7 +122,7 @@ func TestInstallNetworking_WaitsOnWorkloads(t *testing.T) {
 
 func TestInstallEventing_WaitsOnWorkloads(t *testing.T) {
 	base := "/eventing/releases/download/knative-" + eventingVersion
-	serveKnativeReleases(t, base+"/eventing-core.yaml", base+"/in-memory-channel.yaml", base+"/mt-channel-broker.yaml")
+	serveReleases(t, &knativeReleaseBaseURL, base+"/eventing-core.yaml", base+"/in-memory-channel.yaml", base+"/mt-channel-broker.yaml")
 	cfg, logDir := fakeKubectl(t)
 	cfg.Domain = "localtest.me"
 
@@ -178,5 +180,41 @@ func TestInstallPAC_WaitsOnDeployments(t *testing.T) {
 		{"apply", "-f", url},
 		waitDeploymentsArgs("pipelines-as-code", "10m"),
 		{"apply", "-f", "-"}, // ingress
+	})
+}
+
+func TestInstallKeda_WaitsOnDeployments(t *testing.T) {
+	num := strings.TrimPrefix(kedaVersion, "v")
+	serveReleases(t, &kedaReleaseBaseURL,
+		"/"+kedaVersion+"/keda-"+num+".yaml",
+		"/"+kedaVersion+"/keda-"+num+"-core.yaml")
+	cfg, logDir := fakeKubectl(t)
+
+	var out bytes.Buffer
+	if err := installKeda(context.Background(), cfg, &out); err != nil {
+		t.Fatalf("installKeda() error = %v\noutput:\n%s", err, out.String())
+	}
+
+	assertKubectlCalls(t, logDir, [][]string{
+		{"apply", "--server-side", "-f", "-"}, // keda
+		{"apply", "--server-side", "-f", "-"}, // keda core
+		waitDeploymentsArgs("keda", "10m"),
+		{"get", "pod", "-n", "keda"},
+	})
+}
+
+func TestInstallRegistry_WaitsOnDeployment(t *testing.T) {
+	cfg, logDir := fakeKubectl(t)
+	cfg.SkipRegistryConfig = true // keeps the test off the host's docker and podman config
+
+	var out bytes.Buffer
+	if err := installRegistry(context.Background(), cfg, &out); err != nil {
+		t.Fatalf("installRegistry() error = %v\noutput:\n%s", err, out.String())
+	}
+
+	assertKubectlCalls(t, logDir, [][]string{
+		{"apply", "-f", "-"}, // deployment, service, ingress
+		{"wait", "--for=condition=Available", "deployment/registry", "-n", "default", "--timeout=10m"},
+		{"apply", "-f", "-"}, // local-registry-hosting config map
 	})
 }
