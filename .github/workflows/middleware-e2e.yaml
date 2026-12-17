@@ -12,6 +12,9 @@
 # It runs:
 # - when knative-extensions/func-go or func-python calls it, with the
 #   commit of their pull request or push to main;
+# - on func pull requests that change the paths under pull_request, with
+#   func-go and func-python main. Otherwise a func change that breaks them
+#   first fails on their pull requests;
 # - by hand (workflow_dispatch), with any func and middleware commit.
 # To do the same locally, see hack/use-middleware.sh.
 #
@@ -47,6 +50,13 @@ on:
         required: false
         type: string
         default: main
+  pull_request:
+    branches:
+      - main
+    paths:
+      - hack/use-middleware.sh
+      - .github/workflows/middleware-e2e.yaml
+      - e2e/e2e_matrix*.go
   workflow_dispatch:
     inputs:
       runtime:
@@ -75,11 +85,17 @@ jobs:
     name: E2E - ${{ matrix.runtime }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # On func pull requests (no inputs), a newer push cancels the run before
+    # it. Called and manual runs get a group of their own: callers set theirs.
+    concurrency:
+      group: middleware-e2e-${{ inputs.runtime == '' && github.ref || github.run_id }}-${{ matrix.runtime }}
+      cancel-in-progress: ${{ inputs.runtime == '' }}
     strategy:
       fail-fast: false
       matrix:
         # Called: the caller's runtime. By hand: the one picked, or both.
-        runtime: ${{ fromJSON(inputs.runtime == 'all' && '["go","python"]' || format('["{0}"]', inputs.runtime)) }}
+        # On func pull requests: both.
+        runtime: ${{ fromJSON((inputs.runtime == '' || inputs.runtime == 'all') && '["go","python"]' || format('["{0}"]', inputs.runtime)) }}
     env:
       FUNC_CLUSTER_RETRIES: 2 # Cluster allocation retries
       FUNC_E2E_CLEAN: false # Skip deletes (cluster not reused)
@@ -91,7 +107,8 @@ jobs:
       run:
         working-directory: func
     steps:
-      # Empty func inputs, as by hand, mean the commit this run started on.
+      # Empty func inputs, as by hand or on func pull requests, mean the
+      # commit this run started on.
       - uses: actions/checkout@v5
         with:
           repository: ${{ inputs.func-repository }}
