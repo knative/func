@@ -60,6 +60,24 @@ func applyManifest(ctx context.Context, out io.Writer, cfg ClusterConfig, manife
 	return run(ctx, out, manifest, cfg.kubectl(), "apply", "-f", "-")
 }
 
+// waitDeployments waits until every Deployment in namespace is Available.
+//
+// Wait on the workloads a manifest creates, not on their pods: kubectl
+// apply creates the workloads before it returns, while a pod wait right
+// after it can find no pod yet, and fail, or only some, and pass early.
+func waitDeployments(ctx context.Context, out io.Writer, cfg ClusterConfig, namespace, timeout string) error {
+	return run(ctx, out, "", cfg.kubectl(), "wait", "deployment", "--all",
+		"--for=condition=Available", "-n", namespace, "--timeout="+timeout)
+}
+
+// waitRollout waits until the rollout of workload, as "daemonset/envoy",
+// is complete: for a DaemonSet or StatefulSet, which have no Available
+// condition to wait on.
+func waitRollout(ctx context.Context, out io.Writer, cfg ClusterConfig, namespace, workload, timeout string) error {
+	return run(ctx, out, "", cfg.kubectl(), "rollout", "status", workload,
+		"-n", namespace, "--timeout="+timeout)
+}
+
 // applyURL downloads a YAML document from the given URL and applies it via kubectl.
 func applyURL(ctx context.Context, out io.Writer, cfg ClusterConfig, url string) error {
 	body, err := httpGet(ctx, url)

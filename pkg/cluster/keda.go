@@ -18,7 +18,11 @@ const (
 	kedaHTTPAddonScaler      = "keda-add-ons-http-scaler"
 )
 
-var kedaHTTPAddonReleaseBaseURL = "https://github.com/kedacore/http-add-on/releases/download"
+// The KEDA release URLs start from these; tests point them at a local server.
+var (
+	kedaReleaseBaseURL          = "https://github.com/kedacore/keda/releases/download"
+	kedaHTTPAddonReleaseBaseURL = "https://github.com/kedacore/http-add-on/releases/download"
+)
 
 // installKeda installs KEDA core components.
 func installKeda(ctx context.Context, cfg ClusterConfig, out io.Writer) error {
@@ -28,21 +32,18 @@ func installKeda(ctx context.Context, cfg ClusterConfig, out io.Writer) error {
 
 	kedaVersionNum := strings.TrimPrefix(kedaVersion, "v")
 
-	kedaURL := fmt.Sprintf("https://github.com/kedacore/keda/releases/download/%s/keda-%s.yaml", kedaVersion, kedaVersionNum)
+	kedaURL := fmt.Sprintf("%s/%s/keda-%s.yaml", kedaReleaseBaseURL, kedaVersion, kedaVersionNum)
 	if err := applyURLServerSide(ctx, out, cfg, kedaURL); err != nil {
 		return fmt.Errorf("applying keda: %w", err)
 	}
 
-	kedaCoreURL := fmt.Sprintf("https://github.com/kedacore/keda/releases/download/%s/keda-%s-core.yaml", kedaVersion, kedaVersionNum)
+	kedaCoreURL := fmt.Sprintf("%s/%s/keda-%s-core.yaml", kedaReleaseBaseURL, kedaVersion, kedaVersionNum)
 	if err := applyURLServerSide(ctx, out, cfg, kedaCoreURL); err != nil {
 		return fmt.Errorf("applying keda core: %w", err)
 	}
 
 	fmt.Fprintln(out, "Waiting for Keda to become ready")
-	if err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "deployment",
-		"--all", "--timeout=-1s",
-		"--for=condition=Available", "--namespace", "keda"); err != nil {
+	if err := waitDeployments(ctx, out, cfg, "keda", "10m"); err != nil {
 		return fmt.Errorf("waiting for keda: %w", err)
 	}
 
@@ -87,10 +88,7 @@ func installKedaHTTPAddon(ctx context.Context, cfg ClusterConfig, out io.Writer)
 	}
 
 	fmt.Fprintln(out, "Waiting for Keda HTTP add-on to become ready")
-	if err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "deployment",
-		"--all", "--timeout=-1s",
-		"--for=condition=Available", "--namespace", "keda"); err != nil {
+	if err := waitDeployments(ctx, out, cfg, "keda", "10m"); err != nil {
 		return fmt.Errorf("waiting for keda HTTP add-on: %w", err)
 	}
 
