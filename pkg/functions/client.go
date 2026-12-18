@@ -1158,6 +1158,11 @@ func (c *Client) Run(ctx context.Context, f Function, options ...RunOption) (job
 	if errs := ValidateKafka(f.Run.Kafka, f.Invoke); len(errs) > 0 {
 		return nil, fmt.Errorf("invalid run.kafka: %s", strings.Join(errs, "; "))
 	}
+	// Resolve local SASL environment references before starting the function,
+	// so a missing credential does not launch a process that cannot consume.
+	if _, _, err := kafkaRuntimeEnv(f.Run.Kafka); err != nil {
+		return nil, err
+	}
 
 	// timeout for this run task.
 	timeout := c.startTimeout    // client's global setting is the default

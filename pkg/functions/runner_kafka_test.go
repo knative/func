@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -640,12 +641,10 @@ func TestClientRun_KafkaConfigErrors(t *testing.T) {
 			want: "run.kafka.securityProtocol must be one of",
 		},
 		{
-			// A reference func cannot use is rejected, rather than accepted
-			// by func run alone.
-			name: "SASL reference",
+			name: "malformed SASL env reference",
 			edit: func(k *KafkaConfig) {
 				k.SecurityProtocol = "SASL_PLAINTEXT"
-				k.SASL = &KafkaSASL{User: "u", Password: "{{ env:KAFKA_PASSWORD }}"}
+				k.SASL = &KafkaSASL{User: "u", Password: "{{ env:KAFKA_PASSWORD"}
 			},
 			want: "run.kafka.sasl.password has invalid reference format",
 		},
@@ -673,6 +672,39 @@ func TestClientRun_KafkaConfigErrors(t *testing.T) {
 				t.Fatal("the function was started despite the invalid run.kafka")
 			}
 		})
+	}
+}
+
+func TestClientRun_UnsetKafkaCredentialEnvDoesNotStartFunction(t *testing.T) {
+	const name = "FUNC_TEST_KAFKA_SASL_PASSWORD_UNSET_BEFORE_START"
+	previous, wasSet := os.LookupEnv(name)
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if wasSet {
+			_ = os.Setenv(name, previous)
+		} else {
+			_ = os.Unsetenv(name)
+		}
+	})
+
+	k := kafkaConfig()
+	k.SecurityProtocol = "SASL_PLAINTEXT"
+	k.SASL = &KafkaSASL{User: "u", Password: "{{ env:" + name + " }}"}
+	f := Function{Root: t.TempDir(), Runtime: "go", Invoke: "cloudevent", Created: time.Now(), Run: RunSpec{Kafka: k}}
+	runner := &stubRunner{job: &Job{Function: f}}
+	client := New(WithRunner(runner), WithKafkaRuntime("unused"))
+
+	job, err := client.Run(t.Context(), f)
+	if err == nil || !strings.Contains(err.Error(), "run.kafka.sasl.password") || !strings.Contains(err.Error(), name) {
+		t.Fatalf("Client.Run() error = %v, want unset variable %s to be named", err, name)
+	}
+	if runner.ran.Load() {
+		t.Fatal("function was started with an unset Kafka SASL environment reference")
+	}
+	if job != nil {
+		t.Fatalf("Client.Run() job = %v, want nil", job)
 	}
 }
 
@@ -806,7 +838,10 @@ func TestKafkaRuntimeEnv(t *testing.T) {
 		SASL:             &KafkaSASL{Mechanism: "SCRAM-SHA-512", User: "my-user", Password: "my-pass"},
 		Delivery:         &DeliverySpec{Retry: &retry, BackoffPolicy: "linear", BackoffDelay: "200ms", BackoffMaxDelay: "5s", Timeout: "10s"},
 	}
-	env, warnings := kafkaRuntimeEnv(k)
+	env, warnings, err := kafkaRuntimeEnv(k)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{
 		"KAFKA_BROKERS=b1:9093,b2:9093",
 		"KAFKA_TOPIC=my-topic",
@@ -837,7 +872,10 @@ func TestKafkaRuntimeEnv(t *testing.T) {
 // passed on, so the runtime applies its own defaults as it does on the
 // cluster, except for the two the cluster sidecar also always sets.
 func TestKafkaRuntimeEnv_Defaults(t *testing.T) {
-	env, _ := kafkaRuntimeEnv(kafkaConfig())
+	env, _, err := kafkaRuntimeEnv(kafkaConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{"KAFKA_BROKERS=broker:9092", "KAFKA_TOPIC=my-topic", "KAFKA_CONSUMER_GROUP=my-group"}
 	if !reflect.DeepEqual(env, want) {
 		t.Fatalf("got %q, want %q", env, want)
@@ -849,7 +887,10 @@ func TestKafkaRuntimeEnv_Defaults(t *testing.T) {
 	k.TLS = &KafkaTLS{}
 	k.SASL = &KafkaSASL{User: "u", Password: "p"}
 	k.Delivery = &DeliverySpec{}
-	env, _ = kafkaRuntimeEnv(k)
+	env, _, err = kafkaRuntimeEnv(k)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want = append(want, "KAFKA_TLS_SKIP_VERIFY=false", "KAFKA_SASL_MECHANISM=PLAIN", "KAFKA_SASL_USER=u", "KAFKA_SASL_PASSWORD=p")
 	if !reflect.DeepEqual(env, want) {
 		t.Fatalf("got %q, want %q", env, want)
@@ -863,7 +904,10 @@ func TestKafkaRuntimeEnv_Credentials(t *testing.T) {
 	k := kafkaConfig()
 	k.SASL = &KafkaSASL{User: "{{ secret:kafka-auth:user }}", Password: "s3cret"}
 
-	env, warnings := kafkaRuntimeEnv(k)
+	env, warnings, err := kafkaRuntimeEnv(k)
+	if err != nil {
+		t.Fatal(err)
+	}
 	has := func(e string) bool {
 		for _, x := range env {
 			if x == e {
@@ -885,6 +929,48 @@ func TestKafkaRuntimeEnv_Credentials(t *testing.T) {
 		if strings.Contains(w, "s3cret") {
 			t.Errorf("a warning reveals a credential: %q", w)
 		}
+	}
+}
+
+func TestKafkaRuntimeEnv_LocalEnvCredentials(t *testing.T) {
+	t.Setenv("FUNC_TEST_KAFKA_SASL_USER", "local-user")
+	t.Setenv("FUNC_TEST_KAFKA_SASL_PASSWORD", "local password")
+	k := kafkaConfig()
+	k.SASL = &KafkaSASL{User: "{{ env:FUNC_TEST_KAFKA_SASL_USER }}", Password: "{{ env:FUNC_TEST_KAFKA_SASL_PASSWORD }}"}
+
+	env, warnings, err := kafkaRuntimeEnv(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	for _, want := range []string{"KAFKA_SASL_USER=local-user", "KAFKA_SASL_PASSWORD=local password"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("runtime env %q does not contain %q", env, want)
+		}
+	}
+}
+
+func TestKafkaRuntimeEnv_UnsetLocalEnvCredential(t *testing.T) {
+	const name = "FUNC_TEST_KAFKA_SASL_PASSWORD_UNSET"
+	previous, wasSet := os.LookupEnv(name)
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if wasSet {
+			_ = os.Setenv(name, previous)
+		} else {
+			_ = os.Unsetenv(name)
+		}
+	})
+
+	k := kafkaConfig()
+	k.SASL = &KafkaSASL{User: "u", Password: "{{ env:" + name + " }}"}
+	_, _, err := kafkaRuntimeEnv(k)
+	if err == nil || !strings.Contains(err.Error(), "run.kafka.sasl.password") || !strings.Contains(err.Error(), name) {
+		t.Fatalf("kafkaRuntimeEnv() error = %v, want unset variable %s to be named", err, name)
 	}
 }
 
