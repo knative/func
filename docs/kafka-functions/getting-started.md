@@ -76,7 +76,10 @@ consuming without a kafka trigger. (Removing only the trigger item is not an opt
 `lagThreshold`, `activationLagThreshold`, and the partition cap on `scale.max`.
 
 You can also select the deployer per-invocation with `func deploy --deployer keda`
-(or `FUNC_DEPLOYER=keda`) instead of setting it in `func.yaml`.
+(or `FUNC_DEPLOYER=keda`) instead of setting it in `func.yaml`. If you choose no
+deployer at all, `func deploy` picks `keda` for a `run.kafka` function and, without
+a `scale.keda` block, adds the `kafka` trigger for you; this guide sets both so you
+can see and tune them.
 
 ## 3. Provide credentials (secured brokers)
 
