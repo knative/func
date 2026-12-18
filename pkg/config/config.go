@@ -299,14 +299,11 @@ func List() []string {
 // Implemented as a package-static function because Set is implemented as such.
 // See the long-winded explanation above.
 func Get(c Global, name string) any {
-	t := reflect.TypeOf(c)
-	for i := 0; i < t.NumField(); i++ {
-		if !strings.HasPrefix(t.Field(i).Tag.Get("yaml"), name) {
-			continue
-		}
-		return reflect.ValueOf(c).FieldByName(t.Field(i).Name).Interface()
+	field, err := getField(&c, name)
+	if err != nil {
+		return nil
 	}
-	return nil
+	return field.Interface()
 }
 
 // Set value of a member by name and a stringified value.
@@ -363,7 +360,8 @@ func set(c Global, name string, value reflect.Value) (Global, error) {
 func getField(c *Global, name string) (reflect.Value, error) {
 	t := reflect.TypeOf(c).Elem()
 	for i := 0; i < t.NumField(); i++ {
-		if strings.HasPrefix(t.Field(i).Tag.Get("yaml"), name) {
+		key, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ",")
+		if key == name {
 			fieldValue := reflect.ValueOf(c).Elem().FieldByName(t.Field(i).Name)
 			return fieldValue, nil
 		}
