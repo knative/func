@@ -334,6 +334,7 @@ func init() {
 	fmt.Fprintf(os.Stderr, "  Tools=%v\n", Tools)
 	fmt.Fprintf(os.Stderr, "  Testdata=%v\n", Testdata)
 	fmt.Fprintf(os.Stderr, "  Verbose=%v\n", Verbose)
+	fmt.Fprintf(os.Stderr, "  SocatImage=%v\n", k8s.SocatImage)
 
 	// Coverage
 	// --------
