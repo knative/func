@@ -27,6 +27,10 @@ import (
 //	 1.  Run locally on the host (func run)
 //	 3.  Deploy and receive the default response (an echo)
 //	 4.  Remote build and run via an in-cluster build
+//
+//	 In each case a CloudEvent function must also accept the CloudEvent the
+//	 Kafka runtime delivers for a plain Kafka record (see
+//	 assertAcceptsKafkaRecordEvent).
 // ---------------------------------------------------------------------------
 
 // TestMatrix_Run ensures that supported runtimes and builders can run both
@@ -63,18 +67,22 @@ func TestMatrix_Run(t *testing.T) {
 		cmd := newCmd(t, run...)
 		address := parseRunJSON(t, cmd)
 
+		// ^C the running function when the test ends, also when it fails
+		t.Cleanup(func() {
+			if err := cmd.Process.Signal(os.Interrupt); err != nil {
+				fmt.Fprintf(os.Stderr, "error interrupting. %v", err)
+			}
+		})
+
 		// Ensure the Function comes up
 		if !waitFor(t, address,
 			withWaitTimeout(timeout),
 			withTemplate(template)) {
 			t.Fatal("service does not appear to have started correctly.")
 		}
-
-		// ^C the running function
-		if err := cmd.Process.Signal(os.Interrupt); err != nil {
-			fmt.Fprintf(os.Stderr, "error interrupting. %v", err)
+		if template == "cloudevents" {
+			assertAcceptsKafkaRecordEvent(t, address)
 		}
-
 	})
 }
 
@@ -107,10 +115,14 @@ func TestMatrix_Deploy(t *testing.T) {
 		}
 
 		// Ensure the Function comes up
-		if !waitFor(t, functionURL(t, name),
+		url := functionURL(t, name)
+		if !waitFor(t, url,
 			withWaitTimeout(timeout),
 			withTemplate(template)) {
 			t.Fatal("function did not deploy correctly")
+		}
+		if template == "cloudevents" {
+			assertAcceptsKafkaRecordEvent(t, url)
 		}
 	})
 }
@@ -144,10 +156,14 @@ func TestMatrix_Remote(t *testing.T) {
 		}
 
 		// Ensure the Function comes up
-		if !waitFor(t, functionURL(t, name),
+		url := functionURL(t, name)
+		if !waitFor(t, url,
 			withWaitTimeout(timeout),
 			withTemplate(template)) {
 			t.Fatal("function did not deploy correctly")
+		}
+		if template == "cloudevents" {
+			assertAcceptsKafkaRecordEvent(t, url)
 		}
 	})
 }
