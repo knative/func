@@ -73,7 +73,8 @@ func ValidateScale(scale *ScaleOptions, deployer string, kafka *KafkaConfig) (er
 	if scale.Max != nil && *scale.Max > math.MaxInt32 {
 		errors = append(errors, fmt.Sprintf("scale.max has invalid value: %d, must be <= %d", *scale.Max, math.MaxInt32))
 	}
-	if scale.Min != nil && scale.Max != nil && *scale.Max < *scale.Min {
+	unlimited := deployer == deployers.Knative && scale.Max != nil && *scale.Max == 0
+	if scale.Min != nil && scale.Max != nil && !unlimited && *scale.Max < *scale.Min {
 		errors = append(errors, "scale.max must be >= scale.min")
 	}
 	if deployer == "keda" && scale.Max != nil && *scale.Max == 0 {
