@@ -73,8 +73,8 @@ require (
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
 	knative.dev/client/pkg v0.0.0-20261110135620-8f0ac119c59f
-	knative.dev/eventing v0.51.1-0.20261203143716-db0b85ac8fba
-	knative.dev/func-adapter-kafka v0.2.1-0.20261127013111-bf2574fa84de
+	knative.dev/eventing v0.51.1-0.20261214095639-8b6461344bda
+	knative.dev/func-adapter-kafka v0.2.1-0.20261218020603-ac74baa07951
 	knative.dev/hack v0.0.0-20261126142104-562bef61fc20
 	knative.dev/pkg v0.0.0-20261130212613-b55b570322fe
 	knative.dev/serving v0.51.1-0.20261213143039-2d1171e63658
@@ -136,6 +136,7 @@ require (
 	github.com/chainguard-dev/kaniko v1.25.22 // indirect
 	github.com/chrismellard/docker-credential-acr-env v0.0.0-20230304212654-82a0ddb27589 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
+	github.com/cloudevents/sdk-go/protocol/kafka_sarama/v2 v2.16.2 // indirect
 	github.com/cloudevents/sdk-go/sql/v2 v2.16.2 // indirect
 	github.com/cloudflare/circl v1.6.5 // indirect
 	github.com/containerd/errdefs/pkg v0.3.0 // indirect
