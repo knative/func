@@ -426,6 +426,12 @@ func TestClient_New_TemplateNotFoundError(t *testing.T) {
 	if !errors.Is(err, fn.ErrTemplateNotFound) {
 		t.Fatalf("Expected ErrTemplateNotFound, got %v", err)
 	}
+	// The error names the templates that are available.
+	for _, want := range []string{"cloudevents", "http"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("Expected the available templates in the error, got %v", err)
+		}
+	}
 }
 
 // TestClient_New_TemplateNotFoundCustom ensures that the correct error is returned
