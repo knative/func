@@ -894,6 +894,9 @@ keda_http_addon() {
   echo "${green}✅ Keda HTTP add-on${reset}"
 }
 
+# Mirrored by kafkaManifest in pkg/cluster/kafka.go: keep the two in sync, and
+# the names in sync with the constants of pkg/testing/strimzi, which the Kafka
+# tests use.
 kafka() {
   echo "${blue}Installing Kafka (Strimzi)${reset}"
   echo "Version: ${strimzi_version}"

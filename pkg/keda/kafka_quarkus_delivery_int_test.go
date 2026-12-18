@@ -4,7 +4,6 @@ package keda_test
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,11 +11,11 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/rand"
-	"k8s.io/client-go/kubernetes"
 
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
 	testingk8s "knative.dev/func/pkg/testing/k8s"
+	"knative.dev/func/pkg/testing/strimzi"
 )
 
 // TestInt_KafkaQuarkusDelivery proves the language-agnostic claim for
@@ -77,11 +76,12 @@ func TestInt_KafkaQuarkusDelivery(t *testing.T) {
 	// Copy the broker CA cert and the user's SASL password from the operator-
 	// managed secrets in the kafka namespace into the per-test namespace so the
 	// injected sidecar can authenticate against the real broker (SCRAM over TLS).
-	caCert := readClusterSecretKey(t, ctx, cliSet, kafkaNamespace, kafkaCASecretName, "ca.crt")
+	broker := strimzi.NewBroker(t, ctx)
+	caCert := broker.SecretKey(t, ctx, strimzi.CASecret, "ca.crt")
 	caSecretName := name + "-ca"
 	createSecretForTest(t, ctx, cliSet, ns, caSecretName, map[string][]byte{"ca.crt": caCert})
 
-	saslPassword := readClusterSecretKey(t, ctx, cliSet, kafkaNamespace, kafkaUserSecretName, "password")
+	saslPassword := broker.SecretKey(t, ctx, strimzi.User, "password")
 	userSecretName := name + "-user"
 	createSecretForTest(t, ctx, cliSet, ns, userSecretName, map[string][]byte{"password": saslPassword})
 
@@ -127,16 +127,16 @@ func TestInt_KafkaQuarkusDelivery(t *testing.T) {
 		},
 	}
 	f.Run.Kafka = &fn.KafkaConfig{
-		Brokers:          kafkaBootstrap,
-		Topic:            "test-topic",
+		Brokers:          strimzi.Bootstrap,
+		Topic:            strimzi.Topic,
 		ConsumerGroup:    group,
-		SecurityProtocol: "SASL_SSL",
+		SecurityProtocol: strimzi.SecurityProtocol,
 		TLS: &fn.KafkaTLS{
 			CACert: "/etc/kafka/ca/ca.crt",
 		},
 		SASL: &fn.KafkaSASL{
-			Mechanism: "SCRAM-SHA-512",
-			User:      "test-kafka-user",
+			Mechanism: strimzi.SASLMechanism,
+			User:      strimzi.User,
 			Password:  "{{ secret:" + userSecretName + ":password }}",
 		},
 	}
@@ -173,18 +173,17 @@ func TestInt_KafkaQuarkusDelivery(t *testing.T) {
 	// probe passes, which requires the consumer to have joined the group and been
 	// assigned partitions. So by now the consumer is live and -- because it reads
 	// from the newest offset -- records produced now will be seen.
-	strimziImg := strimziKafkaImage(t, ctx, cliSet)
-
+	//
 	// Path 1: a plain record. The sidecar wraps it as type dev.knative.kafka.event
 	// with octet-stream data, routed to the handler's raw(byte[]) method.
-	produceRecord(t, ctx, cliSet, strimziImg, "payload-"+rawToken)
+	broker.Produce(t, ctx, "payload-"+rawToken)
 
 	// Path 2: a CloudEvent-formatted record (ce_* headers + JSON body). The
 	// sidecar passes it through with its own type, routed to typed(Input).
 	typedHeaders := "ce_specversion:1.0,ce_id:" + typedToken +
 		",ce_source:func-e2e,ce_type:e2e.kafka.typed,content-type:application/json"
 	typedBody := `{"message":"payload-` + typedToken + `"}`
-	produceRecordWithHeaders(t, ctx, cliSet, strimziImg, typedHeaders, typedBody)
+	broker.ProduceWithHeaders(t, ctx, typedHeaders, typedBody)
 
 	// Assert the Quarkus function received both specific records: the fixture
 	// echoes each payload, so the unique tokens appear in its logs only if the
@@ -194,7 +193,7 @@ func TestInt_KafkaQuarkusDelivery(t *testing.T) {
 
 	// Assert the consumer group drains to lag 0 (offsets committed => both 2xx
 	// deliveries confirmed).
-	waitForZeroLag(t, ctx, cliSet, strimziImg, group)
+	waitForZeroLag(t, ctx, broker, group)
 }
 
 // installQuarkusHandlerFixture overwrites the scaffolded Quarkus handler, its
@@ -228,22 +227,4 @@ func installQuarkusHandlerFixture(t *testing.T, funcDir string) {
 			t.Fatalf("installing fixture %s into scaffold: %v", fixture, err)
 		}
 	}
-}
-
-// produceRecordWithHeaders produces a single record to test-topic over SASL_SSL
-// with the given Kafka record headers (comma-separated key:value pairs, per the
-// CloudEvents Kafka protocol binding, e.g. "ce_type:...,content-type:...") and
-// value, by running a short-lived pod with the broker's own Kafka image. The
-// header block and the value are separated by a tab (the console producer's
-// default headers delimiter), so colons/commas in the JSON value are not parsed
-// as header separators.
-func produceRecordWithHeaders(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset, image, headers, value string) {
-	t.Helper()
-	script := clientPropsScript +
-		fmt.Sprintf("printf '%%s\\t%%s\\n' '%s' '%s' | /opt/kafka/bin/kafka-console-producer.sh "+
-			"--bootstrap-server %s --topic test-topic "+
-			"--producer.config /tmp/client.properties --property parse.headers=true\n",
-			headers, value, kafkaBootstrap)
-	out := runKafkaToolPod(t, ctx, cliSet, "kprodh-"+rand.String(5), image, script)
-	t.Logf("producer(headers) output:\n%s", out)
 }
