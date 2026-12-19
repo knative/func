@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"time"
 )
 
@@ -35,7 +36,7 @@ func newDefaultRunner(client *Client, out, err io.Writer) *defaultRunner {
 	}
 }
 
-func (r *defaultRunner) Run(ctx context.Context, f Function, address string, startTimeout time.Duration) (job *Job, err error) {
+func (r *defaultRunner) Run(ctx context.Context, f Function, address string, startTimeout time.Duration) (*Job, error) {
 	var (
 		runFn   func() error
 		verbose = r.client.verbose
@@ -47,36 +48,41 @@ func (r *defaultRunner) Run(ctx context.Context, f Function, address string, sta
 	explicitPort := address != ""
 
 	if address != "" {
-		var err error
-		host, port, err = net.SplitHostPort(address)
-		if err != nil {
-			return nil, fmt.Errorf("invalid address format '%s': %w", address, err)
+		var splitErr error
+		host, port, splitErr = net.SplitHostPort(address)
+		if splitErr != nil {
+			return nil, fmt.Errorf("invalid address format '%s': %w", address, splitErr)
 		}
 	}
 
+	var err error
 	port, err = choosePort(host, port, explicitPort)
 	if err != nil {
 		return nil, fmt.Errorf("cannot choose port: %w", err)
 	}
 
 	// Job contains metadata and references for the running function.
-	job, err = NewJob(f, host, port, nil, nil, verbose)
+	job, err := NewJob(f, host, port, nil, nil, verbose)
 	if err != nil {
-		return
+		return nil, err
 	}
 
 	// Scaffold the function such that it can be run.
 	if err = r.client.Scaffold(ctx, f, job.Dir()); err != nil {
-		return
+		_ = job.Stop()
+		return nil, err
 	}
 
 	// Runner for the Function's runtime.
 	if runFn, err = getRunFunc(ctx, job); err != nil {
-		return
+		_ = job.Stop()
+		return nil, err
 	}
 
-	err = startAndWait(ctx, job, runFn, startTimeout)
-	return
+	if err = startAndWait(ctx, job, runFn, startTimeout); err != nil {
+		return nil, err
+	}
+	return job, nil
 }
 
 // startAndWait runs the scaffolded function asynchronously with runFn and waits
@@ -84,6 +90,7 @@ func (r *defaultRunner) Run(ctx context.Context, f Function, address string, sta
 // does not.
 func startAndWait(ctx context.Context, job *Job, runFn func() error, startTimeout time.Duration) error {
 	if err := runFn(); err != nil {
+		_ = job.Stop()
 		return err
 	}
 	if err := waitFor(ctx, job, startTimeout); err != nil {
@@ -301,11 +308,16 @@ func runFunctionProcess(job *Job, cmd *exec.Cmd, cancel context.CancelFunc) {
 	go func() {
 		err := cmd.Run()
 		close(exited)
-		job.Errors <- err
+		if job.Errors != nil {
+			job.Errors <- err
+		}
 	}()
+	var stopOnce sync.Once
 	job.onStop = func() error {
-		cancel()
-		<-exited
+		stopOnce.Do(func() {
+			cancel()
+			<-exited
+		})
 		return nil
 	}
 }
@@ -343,22 +355,54 @@ func waitFor(ctx context.Context, job *Job, timeout time.Duration) error {
 		fmt.Printf("Waiting for %v\n", uri)
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 
+	contextErr := func() error {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return ErrRunTimeout{timeout}
+		}
+		return ErrContextCanceled
+	}
+
+	procExitErr := func(procErr error) error {
+		if ctx.Err() != nil {
+			return contextErr()
+		}
+		if procErr != nil {
+			return fmt.Errorf("function exited before becoming ready: %w", procErr)
+		}
+		return errors.New("function exited before becoming ready")
+	}
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
 	for {
+		select {
+		case procErr := <-job.Errors:
+			return procExitErr(procErr)
+		case <-ctx.Done():
+			return contextErr()
+		default:
+		}
+
 		ok, err := isReady(ctx, uri, timeout, job.verbose)
 		if ok || err != nil {
 			return err
 		}
 
 		select {
+		case procErr := <-job.Errors:
+			return procExitErr(procErr)
 		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return ErrRunTimeout{timeout}
-			}
-			return ErrContextCanceled
-		case <-time.After(interval):
+			return contextErr()
+		case <-ticker.C:
 			continue
 		}
 	}
