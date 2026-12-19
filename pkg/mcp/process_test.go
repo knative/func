@@ -997,9 +997,13 @@ func TestDefaultProcessStarter_StartErrorKeepsOutput(t *testing.T) {
 	if proc.Output == nil {
 		t.Fatal("expected the output of the failed process")
 	}
+	// Stdout and stderr are read concurrently, so their lines may
+	// interleave in either order.
 	got, _ := proc.Output()
-	if want := "stdout: building\nstderr: compile error"; got != want {
-		t.Fatalf("expected output %q, got %q", want, got)
+	for _, want := range []string{"stdout: building", "stderr: compile error"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected output to contain %q, got %q", want, got)
+		}
 	}
 	if proc.Stop != nil || proc.Exited != nil {
 		t.Fatal("expected no Stop or Exited for a process which failed to start")
@@ -1014,7 +1018,7 @@ func TestDefaultProcessStarter_StartErrorMarksCutOutput(t *testing.T) {
 	// the error's byte bound.
 	body := "#!/bin/sh\n" +
 		"i=0; while [ $i -lt 150 ]; do head -c 200 /dev/zero | tr '\\0' y; echo; i=$((i+1)); done\n" +
-		"echo 'last words' >&2\nexit 3\n"
+		"echo 'last words'\nexit 3\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1031,7 +1035,8 @@ func TestDefaultProcessStarter_StartErrorMarksCutOutput(t *testing.T) {
 	if !strings.Contains(msg, errorOutputTruncatedMarker) {
 		t.Fatalf("expected the cut output to be marked, got %d bytes without the marker", len(msg))
 	}
-	if !strings.Contains(msg, "stderr: last words") {
+	// Same stream as the rest, so it is reliably the most recent line.
+	if !strings.Contains(msg, "stdout: last words") {
 		t.Fatal("expected the most recent output to be kept")
 	}
 }
