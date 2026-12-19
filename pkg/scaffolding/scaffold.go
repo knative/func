@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
@@ -53,8 +55,11 @@ func Write(out, src, runtime, invoke string, fs filesystem.Filesystem) (err erro
 		return ErrScaffoldingNotFound
 	}
 
-	// Copy from d -> out from the filesystem
-	if err := filesystem.CopyFromFS(d, out, fs); err != nil {
+	// Copy from d -> out from the filesystem. The scaffolding's 'f' link is
+	// skipped, as it is replaced below and may not be creatable here.
+	fl := path.Join(d, "f")
+	sfs := filesystem.NewMaskingFS(func(p string) bool { return p == fl }, fs)
+	if err := filesystem.CopyFromFS(d, out, sfs); err != nil {
 		return ScaffoldingError{"filesystem copy failed", err}
 	}
 
@@ -73,19 +78,27 @@ func Write(out, src, runtime, invoke string, fs filesystem.Filesystem) (err erro
 		return ScaffoldingError{"certs copy failed", err}
 	}
 
-	// Replace the 'f' link of the scaffolding (which is now incorrect) to
-	// link to the function's root.
+	// Link 'f' of the scaffolding to the function's root.
 	rel, err := filepath.Rel(out, src)
 	if err != nil {
 		return ScaffoldingError{"error determining relative path to function source", err}
 	}
 	link := filepath.Join(out, "f")
 	_ = os.Remove(link)
-	if err = os.Symlink(rel, link); err != nil {
-		return fmt.Errorf("error linking scaffolding to source %w", err)
+	if err = symlink(rel, link); err != nil {
+		if goos == "windows" {
+			return fmt.Errorf("error linking scaffolding to source: %w\nCreating symlinks on Windows needs an administrator prompt or Developer Mode. Alternatively, run func in WSL", err)
+		}
+		return fmt.Errorf("error linking scaffolding to source: %w", err)
 	}
-	return
+	return nil
 }
+
+// symlink and goos are os.Symlink and runtime.GOOS, replaceable in tests.
+var (
+	symlink = os.Symlink
+	goos    = runtime.GOOS
+)
 
 // detectSignature returns the Signature of the source code at the given
 // location assuming a provided runtime and invocation hint.
