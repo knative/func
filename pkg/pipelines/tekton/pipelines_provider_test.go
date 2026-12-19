@@ -135,6 +135,7 @@ func TestSourcesAsTarStream_ExcludesFuncDir(t *testing.T) {
 	mustWrite(".func/local.yaml", "auth:\n- cluster-url: https://secret\n  user:\n    token: SECRET\n")
 	mustWrite(".func/build/service/main.py", "# scaffolding\n")
 	mustWrite(".func/built-image", "example.com/img@sha256:deadbeef\n")
+	mustWrite(".env", "API_KEY=secret\n") // local secrets, also in DefaultIgnored
 
 	rc := sourcesAsTarStream(fn.Function{Root: root})
 	t.Cleanup(func() { _ = rc.Close() })
@@ -151,6 +152,9 @@ func TestSourcesAsTarStream_ExcludesFuncDir(t *testing.T) {
 		}
 		if strings.HasPrefix(hdr.Name, "source/.func") {
 			t.Errorf(".func entry leaked into the upload stream: %q", hdr.Name)
+		}
+		if hdr.Name == "source/.env" {
+			t.Error(".env leaked into the upload stream")
 		}
 		if hdr.Name == "source/app.js" {
 			appFound = true
