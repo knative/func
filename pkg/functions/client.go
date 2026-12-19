@@ -1526,6 +1526,7 @@ func ensureFuncIgnore(root string) error {
 // DefaultIgnored contains entries that are always ignored regardless of
 // .funcignore file contents.
 var DefaultIgnored = []string{
+	".env",
 	".git",
 	".func",
 	".funcignore",
