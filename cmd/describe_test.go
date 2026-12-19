@@ -62,9 +62,8 @@ func TestDescribe_Default(t *testing.T) {
 }
 
 // TestDescribe_Undeployed ensures that describing a function which exists,
-// but has not been deployed, does not error but rather delegates to the
-// deployer which will presumably describe it as being !deployed (See deployer
-// test suite)
+// but has not been deployed, reports it as not deployed without asking the
+// describers, which need the deployed namespace.
 func TestDescribe_Undeployed(t *testing.T) {
 	root := FromTempDirectory(t)
 
@@ -83,12 +82,12 @@ func TestDescribe_Undeployed(t *testing.T) {
 
 	cmd := NewDescribeCmd(NewTestClient(fn.WithDescribers(describer)))
 	cmd.SetArgs([]string{})
-	if err := cmd.Execute(); err != nil {
-		t.Fatal(err)
+	if err := cmd.Execute(); !errors.Is(err, fn.ErrNotDeployed) {
+		t.Fatalf("expected ErrNotDeployed, got: %v", err)
 	}
 
-	if !describer.DescribeInvoked {
-		t.Fatal("Describer should have been invoked for any initialized function")
+	if describer.DescribeInvoked {
+		t.Fatal("Describer invoked for an undeployed function")
 	}
 }
 
@@ -130,6 +129,7 @@ func TestDescribe_ByProject(t *testing.T) {
 		Runtime:  "go",
 		Registry: TestRegistry,
 		Root:     root,
+		Deploy:   fn.DeploySpec{Namespace: "default"},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -16,6 +16,7 @@ var (
 	ErrNamespaceRequired         = errors.New("namespace required")
 	ErrNotBuilt                  = errors.New("not built")
 	ErrNotRunning                = errors.New("function not running")
+	ErrNotDeployed               = errors.New("function not deployed")
 	ErrRepositoriesNotDefined    = errors.New("custom template repositories location not specified")
 	ErrRepositoryNotFound        = errors.New("repository not found")
 	ErrRootRequired              = errors.New("function root path is required")

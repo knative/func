@@ -659,7 +659,11 @@ func TestLogs_DescribeFailure(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_ = initFunction(t, FromTempDirectory(t))
+			f := initFunction(t, FromTempDirectory(t))
+			f.Deploy.Namespace = "default" // deployed, but missing from the cluster
+			if err := f.Write(); err != nil {
+				t.Fatal(err)
+			}
 
 			describer := mock.NewDescriber()
 			describer.DescribeFn = func(context.Context, string, string) (fn.Instance, error) {
@@ -678,7 +682,35 @@ func TestLogs_DescribeFailure(t *testing.T) {
 			if gathered {
 				t.Error("expected no logs to be gathered")
 			}
+			if !describer.DescribeInvoked {
+				t.Error("expected the describer to be invoked")
+			}
 		})
+	}
+}
+
+// TestLogs_Undeployed ensures logs for a function which was never deployed
+// report it as not deployed, without asking the describers.
+func TestLogs_Undeployed(t *testing.T) {
+	_ = initFunction(t, FromTempDirectory(t))
+
+	describer := mock.NewDescriber()
+	gathered := false
+	cmd := newTestLogsCmd(describer, func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
+		gathered = true
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{})
+
+	err := cmd.Execute()
+	if !errors.Is(err, fn.ErrNotDeployed) {
+		t.Fatalf("expected ErrNotDeployed, got %v", err)
+	}
+	if strings.Contains(err.Error(), "or not found") {
+		t.Errorf("expected a plain not deployed error, got %v", err)
+	}
+	if describer.DescribeInvoked || gathered {
+		t.Error("expected no describe and no logs for an undeployed function")
 	}
 }
 

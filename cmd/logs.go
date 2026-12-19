@@ -134,6 +134,9 @@ func runLogs(cmd *cobra.Command, newClient ClientFactory, gather logGatherer) er
 
 		// Get deployed function details to ensure it exists
 		instance, err := client.Describe(cmd.Context(), "", "", f)
+		if errors.Is(err, fn.ErrNotDeployed) {
+			return fmt.Errorf("%w, run 'func deploy' first", err)
+		}
 		if err != nil {
 			return fmt.Errorf("function not deployed or not found: %w", err)
 		}
