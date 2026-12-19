@@ -35,7 +35,19 @@ const maxLineBytes = 4 * 1024
 const lineTruncatedMarker = " [line truncated]"
 
 // maxErrorOutputBytes bounds the process output quoted in error messages.
+// Output cut to fit is marked with errorOutputTruncatedMarker.
 const maxErrorOutputBytes = 16 * 1024
+
+// errorOutputTruncatedMarker heads process output quoted in an error message
+// when earlier lines were left out of it.
+const errorOutputTruncatedMarker = "[earlier output truncated]"
+
+// maxFinishedRuns bounds how many runs which are no longer active keep their
+// output for run_logs. Each holds up to tailBufferSize lines of at most
+// maxLineBytes, about 820 KB, so this caps retained output at about 8 MB on
+// a long-lived server which runs many Functions. Beyond it, the run which
+// finished longest ago is forgotten.
+const maxFinishedRuns = 10
 
 // outputDrainTimeout bounds how long, after the subprocess has exited, we
 // wait for the remainder of its stdout and stderr to be captured. It is
@@ -59,8 +71,10 @@ type startedProcess = struct {
 	// Host and Port are where the process reported itself to be serving.
 	Host, Port string
 	// Stop gracefully terminates the process (SIGTERM only, no forced
-	// kill) and blocks until it has fully exited. It is idempotent and safe
-	// to call even if the process has already exited on its own.
+	// kill) and blocks until it has fully exited and its remaining output
+	// has been captured (as for Exited), so that Output is final once Stop
+	// returns. It is idempotent and safe to call even if the process has
+	// already exited on its own.
 	Stop func() error
 	// Exited is closed once the process has exited for any reason (stopped
 	// via Stop, crashed, or killed externally) and its remaining output has
@@ -90,7 +104,10 @@ type processStarter interface {
 	// caller decides what to make of a run that is already gone.
 	//
 	// On error, any process that was started is terminated before
-	// returning; no process is left running.
+	// returning; no process is left running. If a process was started, the
+	// returned startedProcess still carries its Pid and Output (its final
+	// output, which usually explains the failure); its other fields are
+	// zero. Otherwise it is entirely zero.
 	Start(ctx context.Context, subcommand string, args ...string) (startedProcess, error)
 }
 
@@ -206,14 +223,22 @@ func (d defaultProcessStarter) Start(ctx context.Context, subcommand string, arg
 		stopOnce.Do(func() {
 			select {
 			case <-done:
-				return // already exited; nothing to signal
+				// already exited; nothing to signal
 			default:
+				cancel()
 			}
-			cancel()
-			<-done
 		})
+		// Wait for the remaining output too, not merely the exit: a caller
+		// which reports the output as final once Stop returns must not
+		// miss what was still in the pipes. This is bounded by
+		// outputDrainTimeout after the exit.
+		<-exited
 		return nil
 	}
+
+	// failed is what Start returns alongside an error once the process has
+	// been started: its output stays readable for the caller.
+	failed := startedProcess{Pid: cmd.Process.Pid, Output: tail.Snapshot}
 
 	started := func(r readyResult) startedProcess {
 		return startedProcess{
@@ -247,14 +272,23 @@ func (d defaultProcessStarter) Start(ctx context.Context, subcommand string, arg
 			return started(r), nil
 		default:
 		}
-		out, _ := truncateTail(tail.String(), maxErrorOutputBytes)
-		return startedProcess{}, fmt.Errorf("process exited before becoming ready (%v)\noutput:\n%s", waitErr, out)
+		return failed, fmt.Errorf("process exited before becoming ready (%v)\noutput:\n%s", waitErr, errorOutput(tail.Snapshot()))
 	case <-ctx.Done():
 		_ = stop()
-		<-exited
-		out, _ := truncateTail(tail.String(), maxErrorOutputBytes)
-		return startedProcess{}, fmt.Errorf("timed out waiting for function to become ready\noutput so far:\n%s", out)
+		return failed, fmt.Errorf("timed out waiting for function to become ready\noutput so far:\n%s", errorOutput(tail.Snapshot()))
 	}
+}
+
+// errorOutput formats retained process output for quoting in an error
+// message. It keeps the most recent maxErrorOutputBytes, and says so when
+// anything earlier is left out, whether here or already by the tail buffer
+// (dropped), so the reader never takes a partial output for the whole.
+func errorOutput(text string, dropped bool) string {
+	text, cut := truncateTail(text, maxErrorOutputBytes)
+	if cut || dropped {
+		return errorOutputTruncatedMarker + "\n" + text
+	}
+	return text
 }
 
 // readyResult carries the host/port parsed from a subprocess's --json
@@ -390,6 +424,12 @@ type runEntry struct {
 	// output snapshots the process's retained output; see
 	// startedProcess.Output. May be nil.
 	output func() (lines string, truncated bool)
+	// startFailed marks a run which never became ready: it exited, or
+	// timed out, during Start.
+	startFailed bool
+	// finishedSeq orders finished runs by when they finished, so the
+	// oldest can be forgotten once there are more than maxFinishedRuns.
+	finishedSeq uint64
 }
 
 // hasExited reports whether the process is known to have exited.
@@ -411,10 +451,14 @@ type runRegistry struct {
 	// finished holds, per path, the last run which is no longer active,
 	// whether its process exited on its own or was stopped. It does not
 	// block a new run, but is kept so that run_logs can still show what the
-	// Function printed, which matters most after a crash. Only runs whose
-	// output is retained are kept. It is replaced when a new run claims the
-	// path and cleared on stopAll.
+	// Function printed, which matters most after a crash or a failed start.
+	// Only runs whose output is retained are kept, and at most
+	// maxFinishedRuns of them: the one which finished longest ago goes
+	// first. An entry is replaced when a new run claims the path and the
+	// map is cleared on stopAll.
 	finished map[string]*runEntry
+	// finishedSeq is the last finishedSeq handed out; see keepFinished.
+	finishedSeq uint64
 }
 
 func newRunRegistry() *runRegistry {
@@ -425,7 +469,7 @@ func newRunRegistry() *runRegistry {
 // Start call is made, so that two concurrent "run" calls for the same path
 // cannot both spawn a process: the second is rejected here, before anything
 // is started. The caller must follow a successful reserve with either
-// activate (Start succeeded) or release (Start failed).
+// activate (Start succeeded) or fail (Start failed).
 func (r *runRegistry) reserve(path string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -481,8 +525,38 @@ func (r *runRegistry) retire(path string, entry *runEntry) {
 		return
 	}
 	delete(r.byPath, path)
-	if entry.output != nil {
-		r.finished[path] = entry
+	r.keepFinished(path, entry)
+}
+
+// fail ends a reservation whose Start failed. If a process was started and
+// its output retained (output non-nil), that output is kept so run_logs can
+// show why the run failed: the most common failure is a Function which
+// crashes, or fails to build, before it becomes ready.
+func (r *runRegistry) fail(path string, pid int, output func() (string, bool)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.byPath, path)
+	r.keepFinished(path, &runEntry{pid: pid, output: output, startFailed: true})
+}
+
+// keepFinished records entry as the finished run at path, if its output is
+// retained, then forgets the run which finished longest ago while there are
+// more than maxFinishedRuns. The caller must hold r.mu.
+func (r *runRegistry) keepFinished(path string, entry *runEntry) {
+	if entry.output == nil {
+		return
+	}
+	r.finishedSeq++
+	entry.finishedSeq = r.finishedSeq
+	r.finished[path] = entry
+	for len(r.finished) > maxFinishedRuns {
+		oldest := ""
+		for p, e := range r.finished {
+			if oldest == "" || e.finishedSeq < r.finished[oldest].finishedSeq {
+				oldest = p
+			}
+		}
+		delete(r.finished, oldest)
 	}
 }
 
@@ -508,12 +582,6 @@ func (r *runRegistry) lookup(path string) (entry *runEntry, running, ok bool) {
 	}
 	e, found := r.finished[path]
 	return e, false, found
-}
-
-// release removes a reservation for path, used when Start fails after a
-// successful reserve.
-func (r *runRegistry) release(path string) {
-	r.remove(path)
 }
 
 // get returns the active run entry for path, if any. A path that is

@@ -406,3 +406,42 @@ func TestTool_RunLogs_ExitedOutputClearedByNewRun(t *testing.T) {
 		t.Fatalf("expected the new run's output, got %+v", out)
 	}
 }
+
+// TestTool_RunLogs_AfterFailedStart ensures that the output of a Function
+// which failed before becoming ready (the most common failure, such as a
+// build error or an early crash) is readable via run_logs.
+func TestTool_RunLogs_AfterFailedStart(t *testing.T) {
+	const retained = "stdout: building\nstderr: compile error"
+	starter := mock.NewProcessStarter()
+	starter.StartFn = func(ctx context.Context, subcommand string, args ...string) (mock.Process, error) {
+		return mock.Process{Pid: 31, Output: func() (string, bool) { return retained, false }},
+			fmt.Errorf("process exited before becoming ready")
+	}
+	client, _, err := newTestPairCore(t, false, WithProcessStarter(starter))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := testAbsPath("failed-func")
+
+	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "run", Arguments: map[string]any{"path": path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.IsError {
+		t.Fatal("expected run to fail")
+	}
+
+	result, out := callRunLogs(t, client, map[string]any{"path": path})
+	if result.IsError {
+		t.Fatalf("unexpected error: %v", result)
+	}
+	if out.Logs != retained {
+		t.Fatalf("expected the failed run's output %q, got %q", retained, out.Logs)
+	}
+	if out.Running {
+		t.Fatal("expected running=false for a run which failed to start")
+	}
+	if !strings.Contains(out.Message, "failed to start") {
+		t.Fatalf("expected a 'failed to start' message, got %q", out.Message)
+	}
+}

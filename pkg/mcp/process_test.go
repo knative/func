@@ -937,3 +937,194 @@ func TestDefaultProcessStarter_SurvivingChildDoesNotLeakReaders(t *testing.T) {
 		return runtime.NumGoroutine() <= before
 	})
 }
+
+// TestDefaultProcessStarter_StopWaitsForOutput verifies that Stop returns
+// only once the output written after the process received SIGTERM has been
+// captured, here by a child which outlives it, so Output is final when a
+// caller (run_stop) reports it as such.
+func TestDefaultProcessStarter_StopWaitsForOutput(t *testing.T) {
+	script := writeTestScript(t, 0)
+	body := "#!/bin/sh\n" +
+		"trap '(sleep 0.2; echo late-output) & exit 0' TERM\n" +
+		"echo '{\"host\":\"127.0.0.1\",\"port\":\"9999\"}'\n" +
+		"while true; do sleep 0.05; done\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	starter := newTestStarter(t, script)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	proc, err := starter.Start(ctx, "run")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err = proc.Stop(); err != nil {
+		t.Fatalf("unexpected error from stop: %v", err)
+	}
+	select {
+	case <-proc.Exited:
+	default:
+		t.Fatal("expected Exited to be closed once Stop returned")
+	}
+	if got, _ := proc.Output(); !strings.Contains(got, "stdout: late-output") {
+		t.Fatalf("expected the output written while stopping, got %q", got)
+	}
+}
+
+// TestDefaultProcessStarter_StartErrorKeepsOutput verifies that a process
+// which dies before becoming ready is returned with its pid and output along
+// with the error, so the caller can keep that output for run_logs.
+func TestDefaultProcessStarter_StartErrorKeepsOutput(t *testing.T) {
+	script := writeTestScript(t, 0)
+	body := "#!/bin/sh\necho 'building'\necho 'compile error' >&2\nexit 3\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	starter := newTestStarter(t, script)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	proc, err := starter.Start(ctx, "run")
+	if err == nil {
+		t.Fatal("expected an error when the process exits before becoming ready")
+	}
+	if proc.Pid == 0 {
+		t.Fatal("expected the pid of the failed process")
+	}
+	if proc.Output == nil {
+		t.Fatal("expected the output of the failed process")
+	}
+	got, _ := proc.Output()
+	if want := "stdout: building\nstderr: compile error"; got != want {
+		t.Fatalf("expected output %q, got %q", want, got)
+	}
+	if proc.Stop != nil || proc.Exited != nil {
+		t.Fatal("expected no Stop or Exited for a process which failed to start")
+	}
+}
+
+// TestDefaultProcessStarter_StartErrorMarksCutOutput verifies that output
+// quoted in a start error, when cut to its size bound, says so.
+func TestDefaultProcessStarter_StartErrorMarksCutOutput(t *testing.T) {
+	script := writeTestScript(t, 0)
+	// 150 lines of 200 bytes is about 30 KB: within the line bound, over
+	// the error's byte bound.
+	body := "#!/bin/sh\n" +
+		"i=0; while [ $i -lt 150 ]; do head -c 200 /dev/zero | tr '\\0' y; echo; i=$((i+1)); done\n" +
+		"echo 'last words' >&2\nexit 3\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	starter := newTestStarter(t, script)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	_, err := starter.Start(ctx, "run")
+	if err == nil {
+		t.Fatal("expected an error when the process exits before becoming ready")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, errorOutputTruncatedMarker) {
+		t.Fatalf("expected the cut output to be marked, got %d bytes without the marker", len(msg))
+	}
+	if !strings.Contains(msg, "stderr: last words") {
+		t.Fatal("expected the most recent output to be kept")
+	}
+}
+
+// TestErrorOutput verifies when quoted error output is marked as cut.
+func TestErrorOutput(t *testing.T) {
+	long := strings.Repeat("stdout: "+strings.Repeat("z", 100)+"\n", 200) + "stdout: end"
+	tests := []struct {
+		name       string
+		text       string
+		dropped    bool
+		wantMarker bool
+	}{
+		{"complete", "stdout: a\nstderr: b", false, false},
+		{"lines dropped by the buffer", "stdout: a", true, true},
+		{"over the byte bound", long, false, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := errorOutput(tt.text, tt.dropped)
+			if has := strings.HasPrefix(got, errorOutputTruncatedMarker+"\n"); has != tt.wantMarker {
+				t.Fatalf("marker present = %v, want %v", has, tt.wantMarker)
+			}
+			if len(got) > maxErrorOutputBytes+len(errorOutputTruncatedMarker)+1 {
+				t.Fatalf("output of %d bytes exceeds the bound", len(got))
+			}
+			if !strings.HasSuffix(got, "stdout: end") && tt.name == "over the byte bound" {
+				t.Fatal("expected the most recent output to be kept")
+			}
+		})
+	}
+}
+
+// TestRunRegistry_FinishedCapped verifies that at most maxFinishedRuns
+// finished runs keep their output, and that the one which finished longest
+// ago is the one forgotten.
+func TestRunRegistry_FinishedCapped(t *testing.T) {
+	r := newRunRegistry()
+	out := func() (string, bool) { return "stdout: x", false }
+	finish := func(path string) {
+		t.Helper()
+		if err := r.reserve(path); err != nil {
+			t.Fatal(err)
+		}
+		r.retire(path, r.activate(path, 1, func() error { return nil }, nil, out))
+	}
+
+	for i := 0; i < maxFinishedRuns; i++ {
+		finish(fmt.Sprintf("/f%d", i))
+	}
+	// Finishing /f0 again makes /f1 the oldest.
+	finish("/f0")
+	finish("/new")
+
+	if len(r.finished) != maxFinishedRuns {
+		t.Fatalf("expected %d finished runs, got %d", maxFinishedRuns, len(r.finished))
+	}
+	if _, ok := r.getFinished("/f1"); ok {
+		t.Fatal("expected the run which finished longest ago to be forgotten")
+	}
+	for _, p := range []string{"/f0", "/f2", "/new"} {
+		if _, ok := r.getFinished(p); !ok {
+			t.Fatalf("expected %s to be kept", p)
+		}
+	}
+}
+
+// TestRunRegistry_Fail verifies that a failed start frees the path and keeps
+// the output of the process, if any, as that run's final output.
+func TestRunRegistry_Fail(t *testing.T) {
+	r := newRunRegistry()
+	if err := r.reserve("/a"); err != nil {
+		t.Fatal(err)
+	}
+	r.fail("/a", 42, func() (string, bool) { return "stderr: build failed", false })
+
+	entry, running, ok := r.lookup("/a")
+	if !ok || running {
+		t.Fatalf("expected a finished run, got ok=%v running=%v", ok, running)
+	}
+	if !entry.startFailed || entry.pid != 42 {
+		t.Fatalf("expected a failed start with pid 42, got %+v", entry)
+	}
+	if err := r.reserve("/a"); err != nil {
+		t.Fatalf("a failed start must free the path: %v", err)
+	}
+
+	// Without retained output (nothing was started) nothing is kept.
+	r.fail("/a", 0, nil)
+	if _, _, ok := r.lookup("/a"); ok {
+		t.Fatal("expected no run without retained output")
+	}
+	if err := r.reserve("/a"); err != nil {
+		t.Fatalf("a failed start must free the path: %v", err)
+	}
+}

@@ -41,7 +41,9 @@ func (s *Server) runHandler(ctx context.Context, r *mcp.CallToolRequest, input R
 
 	proc, err := s.starter.Start(readyCtx, "run", input.Args(path)...)
 	if err != nil {
-		s.runs.release(path)
+		// Keep what the process printed, if it got that far: run_logs
+		// can then show why it failed.
+		s.runs.fail(path, proc.Pid, proc.Output)
 		err = fmt.Errorf("unable to run function: %w", err)
 		return
 	}
@@ -72,12 +74,11 @@ func exitedOutput(e *runEntry) string {
 	if e.output == nil {
 		return ""
 	}
-	text, _ := e.output()
+	text, dropped := e.output()
 	if text == "" {
 		return ""
 	}
-	text, _ = truncateTail(text, maxErrorOutputBytes)
-	return "\noutput:\n" + text
+	return "\noutput:\n" + errorOutput(text, dropped)
 }
 
 // RunInput defines the input parameters for the run tool.
