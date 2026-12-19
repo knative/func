@@ -35,6 +35,10 @@ func (s *InstanceRefs) Get(ctx context.Context, f Function, environment string) 
 	case EnvironmentLocal:
 		return s.Local(ctx, f)
 	case EnvironmentRemote:
+		// A function without a deployed namespace has not been deployed.
+		if f.Name != "" && f.Deploy.Namespace == "" {
+			return Instance{}, ErrNotRunning
+		}
 		return s.Remote(ctx, f.Name, f.Deploy.Namespace)
 	default:
 		// Future versions will support additional ad-hoc named environments, such
