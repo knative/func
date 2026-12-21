@@ -152,7 +152,7 @@ func invocationRoute(ctx context.Context, c *Client, f Function, target string) 
 		}
 		instance, err = c.Instances().Get(ctx, f, EnvironmentRemote)
 		if errors.Is(err, ErrNotRunning) {
-			return "", errors.New("not running locally or in the remote")
+			return "", fmt.Errorf("%w locally or in the remote", ErrNotRunning)
 		}
 		if err != nil {
 			return "", err // unexpected error
