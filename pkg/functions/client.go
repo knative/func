@@ -1215,9 +1215,13 @@ func (c *Client) Describe(ctx context.Context, name, namespace string, f Functio
 		return d, fmt.Errorf("unable to describe without a name. %v", ErrNameRequired)
 	}
 
-	// If it has a populated deployed namespace, we can presume it's deployed
-	// and attempt to describe.
+	// Without a deployed namespace the function has not been deployed.
+	if f.Deploy.Namespace == "" {
+		return d, fmt.Errorf("%w: %q", ErrNotDeployed, f.Name)
+	}
 
+	// It has a populated deployed namespace, so presume it's deployed and
+	// attempt to describe.
 	return c.describeByMatchingDescriber(ctx, f.Name, f.Deploy.Namespace)
 }
 
