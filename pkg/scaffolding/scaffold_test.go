@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -67,6 +68,10 @@ func TestWrite(t *testing.T) {
 	root, done := Mktemp(t)
 	defer done()
 
+	if err = os.Symlink(".", filepath.Join(root, "probe")); err != nil {
+		t.Skipf("symlinks cannot be created on this host: %v", err)
+	}
+
 	// Write out a test implementation that will result in the InstancedHTTP
 	// signature being detected.
 	impl := `
@@ -118,6 +123,48 @@ func New() *F { return nil }
 		t.Fatalf("scaffolding symlink should be:\n%v\n But got target:\n%v", root, target)
 	}
 
+}
+
+// TestWrite_SymlinkError ensures that a failure to link 'f' to the function
+// source is returned, and on Windows says how to resolve it.
+func TestWrite_SymlinkError(t *testing.T) {
+	symlink = func(string, string) error { return errors.New("symlink not permitted") }
+	defer func() { symlink, goos = os.Symlink, runtime.GOOS }()
+
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := filesystem.NewOsFilesystem(filepath.Join(cwd, "testdata", "testwrite"))
+
+	root, done := Mktemp(t)
+	defer done()
+
+	impl := `
+package f
+
+type F struct{}
+
+func New() *F { return nil }
+`
+	if err = os.WriteFile(filepath.Join(root, "f.go"), []byte(impl), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, "go.mod"), []byte("module foo"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, g := range []string{"linux", "windows"} {
+		goos = g
+		err = Write(filepath.Join(root, "out"), root, "go", "", fs)
+		if err == nil || !strings.Contains(err.Error(), "symlink not permitted") {
+			t.Fatalf("%v: expected the symlink error, got %v", g, err)
+		}
+		hint := strings.Contains(err.Error(), "Developer Mode")
+		if hint != (g == "windows") {
+			t.Fatalf("%v: unexpected resolution hint in error: %v", g, err)
+		}
+	}
 }
 
 // TestWrite_ScaffoldingNotFound ensures that a typed error is returned
