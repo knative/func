@@ -66,6 +66,17 @@ func wrapDeploymentError(err error) error {
 	return err
 }
 
+// wrapRegistryRequiredError adds the registry guidance to an
+// ErrRegistryRequired that reached the command without it, as when build or
+// deploy or run has no terminal and the registry prompt is skipped.
+func wrapRegistryRequiredError(err error, cmd string) error {
+	var guided *ErrRegistryRequired
+	if errors.Is(err, fn.ErrRegistryRequired) && !errors.As(err, &guided) {
+		return NewErrRegistryRequired(err, cmd)
+	}
+	return err
+}
+
 // wrapPromptError wraps errors from config prompts with CLI-specific guidance
 func wrapPromptError(err error, cmd string) error {
 	var errNotInit *fn.ErrNotInitialized
@@ -771,6 +782,23 @@ Common registries:
   quay.io/myuser       Quay.io
 
 For more options, run 'func deploy --help'`, e.Err)
+
+	case "run":
+		return fmt.Sprintf(`%v
+
+A container run builds an image, and its name needs a registry.
+
+Try this:
+  func run --registry ghcr.io/myuser
+
+Or set the FUNC_REGISTRY environment variable:
+  export FUNC_REGISTRY=ghcr.io/myuser
+  func run
+
+Or, for Go and Python, run on the host without a container:
+  func run --builder=host
+
+For more options, run 'func run --help'`, e.Err)
 
 	default:
 		return e.Err.Error()

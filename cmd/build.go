@@ -73,7 +73,7 @@ EXAMPLES
 			"push", "builder-image", "base-image", "platform", "verbose",
 			"build-timestamp", "registry-insecure", "registry-authfile", "username", "password", "token"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runBuild(cmd, args, newClient)
+			return wrapRegistryRequiredError(runBuild(cmd, args, newClient), "build")
 		},
 	}
 

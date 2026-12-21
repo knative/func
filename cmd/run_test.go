@@ -723,3 +723,30 @@ func TestRun_BaseImage(t *testing.T) {
 		})
 	}
 }
+
+// TestRun_RegistryRequired ensures that a containerized run of a function with
+// no registry reports ErrRegistryRequired with the run guidance, also when no
+// prompt can be shown.
+func TestRun_RegistryRequired(t *testing.T) {
+	root := FromTempDirectory(t)
+	if _, err := fn.New().Init(fn.Function{Root: root, Runtime: "go"}); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := NewRunCmd(NewTestClient(
+		fn.WithRunner(mock.NewRunner()),
+		fn.WithBuilder(mock.NewBuilder()),
+	))
+	cmd.SetArgs([]string{"--builder=pack"})
+
+	err := cmd.Execute()
+	var guided *ErrRegistryRequired
+	if !errors.As(err, &guided) || guided.Cmd != "run" || !errors.Is(err, fn.ErrRegistryRequired) {
+		t.Fatalf("expected ErrRegistryRequired with run guidance, got error: %v", err)
+	}
+	for _, want := range []string{"func run --registry", "FUNC_REGISTRY", "--builder=host"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected guidance %q, got: %v", want, err)
+		}
+	}
+}
