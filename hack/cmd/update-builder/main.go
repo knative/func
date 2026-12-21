@@ -517,7 +517,18 @@ func downloadBuilderToml(ctx context.Context, tarballUrl, builderTomlPath string
 	return nil
 }
 
+// rustCACertificatesVersion is the Paketo CA Certificates buildpack added
+// ahead of the Rust buildpack; see addRustBuildpack.
+const rustCACertificatesVersion = "3.14.8"
+
 // Adds custom Rust buildpack to the builder.
+//
+// The Rust buildpack, unlike Paketo's own composite buildpacks, does not
+// include the Paketo CA Certificates buildpack, so a CA given to the build
+// as a ca-certificates binding (func build --build-cafile) was not applied
+// and a Rust build behind a TLS-intercepting proxy could not download its
+// toolchain. It is added to the group as optional, as in the other groups:
+// it is used when it detects, e.g. with such a binding.
 func addRustBuildpack(config *builder.Config) {
 	config.Description += "\nAddendum: this builder contains community multi-arch Rust buildpack."
 	additionalBuildpacks := []builder.ModuleConfig{
@@ -530,11 +541,32 @@ func addRustBuildpack(config *builder.Config) {
 				BuildpackURI: dist.BuildpackURI{URI: "docker://docker.io/paketocommunity/rust:0.65.0"},
 			},
 		},
+		{
+			ModuleInfo: dist.ModuleInfo{
+				ID:      "paketo-buildpacks/ca-certificates",
+				Version: rustCACertificatesVersion,
+			},
+			ImageOrURI: dist.ImageOrURI{
+				BuildpackURI: dist.BuildpackURI{
+					URI: "docker://docker.io/paketobuildpacks/ca-certificates:" + rustCACertificatesVersion,
+				},
+			},
+		},
 	}
 
 	additionalGroups := []dist.OrderEntry{
 		{
 			Group: []dist.ModuleRef{
+				{
+					// Paketo's own buildpacks can bring another version
+					// of it into the builder, and pack then requires an
+					// explicit one here.
+					ModuleInfo: dist.ModuleInfo{
+						ID:      "paketo-buildpacks/ca-certificates",
+						Version: rustCACertificatesVersion,
+					},
+					Optional: true,
+				},
 				{
 					ModuleInfo: dist.ModuleInfo{
 						ID: "paketo-community/rust",
