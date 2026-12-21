@@ -437,6 +437,20 @@ func sourcesAsTarStream(f fn.Function) *io.PipeReader {
 			}
 			// "source" is expected path in workspace pvc
 			hdr.Name = path.Join("source", filepath.ToSlash(relp))
+			// Use a fixed owner, as for the entries above, and normalize
+			// permissions as the host builder does, so the on-cluster build
+			// does not depend on the uploader's uid or umask. Directories and
+			// executables get 0755, regular files 0644. Symlink modes are not
+			// meaningful and are left untouched.
+			hdr.Uid, hdr.Gid = nobodyID, nobodyID
+			hdr.Uname, hdr.Gname = "nobody", "nobody"
+			if fi.Mode()&fs.ModeSymlink == 0 {
+				if fi.IsDir() || fi.Mode()&0o111 != 0 {
+					hdr.Mode = (hdr.Mode & ^int64(fs.ModePerm)) | 0o755
+				} else {
+					hdr.Mode = (hdr.Mode & ^int64(fs.ModePerm)) | 0o644
+				}
+			}
 
 			err = tw.WriteHeader(hdr)
 			if err != nil {

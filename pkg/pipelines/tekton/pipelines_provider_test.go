@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -158,6 +160,72 @@ func TestSourcesAsTarStream_ExcludesFuncDir(t *testing.T) {
 	}
 	if !appFound {
 		t.Error("the app.js source file is missing from the stream")
+	}
+}
+
+// TestSourcesAsTarStream_Modes ensures the upload does not depend on the
+// on-disk modes or owner of the source, such as files created under
+// umask 077: directories and executables are 0755, other files 0644, all
+// owned by nobody.
+func TestSourcesAsTarStream_Modes(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "dir"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "dir", "file.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "run.sh"), []byte("#!/bin/sh\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Windows has no execute bit, and gives modes as 0777 and 0666.
+	if runtime.GOOS != "windows" {
+		for _, p := range []string{"dir", "dir/file.txt", "run.sh"} {
+			fi, err := os.Stat(filepath.Join(root, p))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Perm()&0o077 != 0 {
+				t.Fatalf("%v: expected owner-only mode on disk, got %v", p, fi.Mode().Perm())
+			}
+		}
+	}
+
+	want := map[string]int64{
+		"source/dir":          0o755,
+		"source/dir/file.txt": 0o644,
+		"source/run.sh":       0o755,
+	}
+	if runtime.GOOS == "windows" {
+		want["source/run.sh"] = 0o644
+	}
+
+	rc := sourcesAsTarStream(fn.Function{Root: root})
+	t.Cleanup(func() { _ = rc.Close() })
+
+	tr := tar.NewReader(rc)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hdr.Uid != 65534 || hdr.Gid != 65534 {
+			t.Errorf("%v: expected owner nobody (65534), got %v:%v", hdr.Name, hdr.Uid, hdr.Gid)
+		}
+		mode, ok := want[strings.TrimSuffix(hdr.Name, "/")]
+		if !ok {
+			continue
+		}
+		if got := hdr.Mode & int64(fs.ModePerm); got != mode {
+			t.Errorf("%v: expected mode %o, got %o", hdr.Name, mode, got)
+		}
+		delete(want, strings.TrimSuffix(hdr.Name, "/"))
+	}
+	for name := range want {
+		t.Errorf("%v missing from the stream", name)
 	}
 }
 
