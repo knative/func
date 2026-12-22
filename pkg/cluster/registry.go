@@ -95,7 +95,7 @@ func registryDeployment() *appsv1.Deployment {
 				Spec: corev1.PodSpec{
 					Containers: []corev1.Container{{
 						Name:  "registry",
-						Image: "registry:2",
+						Image: "public.ecr.aws/docker/library/registry:2",
 						Ports: []corev1.ContainerPort{{
 							ContainerPort: 5000,
 							HostPort:      5000,
