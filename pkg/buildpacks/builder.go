@@ -14,7 +14,9 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Masterminds/semver"
@@ -71,6 +73,9 @@ type Builder struct {
 	logger        logging.Logger
 	impl          Impl
 	withTimestamp bool
+	// caCerts watches the build output for the CA certificates added by the
+	// Paketo CA Certificates buildpack, see checkCAApplied.
+	caCerts caCertsWatcher
 }
 
 // Impl allows for the underlying implementation to be mocked for tests.
@@ -85,11 +90,15 @@ func NewBuilder(options ...Option) *Builder {
 		o(b)
 	}
 
-	// Stream logs to stdout or buffer only for display on error.
+	// Stream logs to stdout or buffer only for display on error. Either way
+	// they are also watched for the CA certificates added during the build.
 	if b.verbose {
-		b.logger = logging.NewLogWithWriters(color.Stdout(), color.Stderr(), logging.WithVerbose())
+		b.logger = logging.NewLogWithWriters(
+			io.MultiWriter(color.Stdout(), &b.caCerts),
+			io.MultiWriter(color.Stderr(), &b.caCerts),
+			logging.WithVerbose())
 	} else {
-		b.logger = logging.NewSimpleLogger(&b.outBuff)
+		b.logger = logging.NewSimpleLogger(io.MultiWriter(&b.outBuff, &b.caCerts))
 	}
 
 	return b
@@ -221,12 +230,15 @@ func (b *Builder) Build(ctx context.Context, f fn.Function, platforms []fn.Platf
 	opts.ContainerConfig.Volumes = bindings
 
 	// Trust a custom CA during the build via a Paketo ca-certificates binding.
+	// wantCerts is the number of certificates the build must report as added.
+	var wantCerts int
 	if f.Local.BuildCAFile != "" {
 		var cleanup func()
-		if cleanup, err = addCABinding(f, &opts); err != nil {
+		if wantCerts, cleanup, err = addCABinding(f, &opts); err != nil {
 			return err
 		}
 		defer cleanup()
+		b.caCerts.reset()
 	}
 
 	// only trust our known builders
@@ -295,8 +307,92 @@ func (b *Builder) Build(ctx context.Context, f fn.Function, platforms []fn.Platf
 			_, _ = io.Copy(color.Stderr(), &b.outBuff)
 			fmt.Fprintln(color.Stderr(), "")
 		}
+		return
+	}
+
+	if wantCerts > 0 {
+		err = checkCAApplied(b.caCerts.added(), wantCerts)
 	}
 	return
+}
+
+// ErrBuildCANotApplied is returned when a build with a CA file
+// (f.Local.BuildCAFile) completes without its certificates having been added
+// to the build's truststore. The build would otherwise succeed silently, for
+// example with a warm cache which needs no network access, leaving the CA
+// untrusted for any later build that does.
+var ErrBuildCANotApplied = errors.New("the build CA file was not applied")
+
+// caCertsAddedRe matches the line the Paketo CA Certificates buildpack logs
+// once it has added the bound certificates to the build's truststore.
+// See https://github.com/paketo-buildpacks/ca-certificates/blob/main/cacerts/trusted_ca_certs.go
+var caCertsAddedRe = regexp.MustCompile(`Added (\d+) additional CA certificate\(s\) to system truststore`)
+
+// checkCAApplied returns ErrBuildCANotApplied unless the build reported at
+// least want CA certificates as added. More are fine: other ca-certificates
+// bindings, for example under a user-defined SERVICE_BINDING_ROOT, are added
+// along with ours.
+func checkCAApplied(got, want int) error {
+	if got >= want {
+		return nil
+	}
+	return fmt.Errorf("%w: the build added %d of the %d certificate(s) in it to the truststore. "+
+		"Make sure the builder image includes the Paketo CA Certificates buildpack "+
+		"(paketo-buildpacks/ca-certificates) for this runtime, and that the build can read the CA binding. "+
+		"Run with -v to see the build log", ErrBuildCANotApplied, got, want)
+}
+
+// caCertsWatcher is an io.Writer for the build output which sums the CA
+// certificates the Paketo CA Certificates buildpack reports as added. Output
+// is split into lines, as a line may be written in more than one call. It is
+// safe for concurrent use, as pack writes stdout and stderr separately.
+type caCertsWatcher struct {
+	mu    sync.Mutex
+	line  []byte
+	count int
+}
+
+func (w *caCertsWatcher) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.line = append(w.line, p...)
+	for {
+		i := bytes.IndexByte(w.line, '\n')
+		if i < 0 {
+			break
+		}
+		w.match(w.line[:i])
+		w.line = w.line[i+1:]
+	}
+	return len(p), nil
+}
+
+// added returns the number of CA certificates reported as added since the
+// last reset, including an unterminated last line.
+func (w *caCertsWatcher) added() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.line) > 0 {
+		w.match(w.line)
+		w.line = nil
+	}
+	return w.count
+}
+
+// reset clears the watcher for a new build.
+func (w *caCertsWatcher) reset() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.line = nil
+	w.count = 0
+}
+
+func (w *caCertsWatcher) match(line []byte) {
+	if m := caCertsAddedRe.FindSubmatch(line); m != nil {
+		if n, err := strconv.Atoi(string(m[1])); err == nil {
+			w.count += n
+		}
+	}
 }
 
 const (
@@ -327,21 +423,22 @@ var caBindingMountMode = func() string {
 // certificate per file, and mounts it read-only under the service binding
 // root. A relative f.Local.BuildCAFile is resolved against f.Root. The binding root
 // is the SERVICE_BINDING_ROOT build env when set, else the CNB default, which
-// is then also exported to the build. The returned cleanup function removes
-// the temporary directory and must be called once the build has returned.
-func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err error) {
+// is then also exported to the build. It returns the number of certificates
+// bound, and a cleanup function which removes the temporary directory and
+// must be called once the build has returned.
+func addCABinding(f fn.Function, opts *pack.BuildOptions) (n int, cleanup func(), err error) {
 	caPath := f.Local.BuildCAFile
 	if !filepath.IsAbs(caPath) {
 		caPath = filepath.Join(f.Root, caPath)
 	}
 	certs, err := readCACerts(caPath)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 
 	dir, err := os.MkdirTemp("", "func-build-ca-")
 	if err != nil {
-		return nil, fmt.Errorf("cannot create CA binding directory: %w", err)
+		return 0, nil, fmt.Errorf("cannot create CA binding directory: %w", err)
 	}
 	cleanup = func() { _ = os.RemoveAll(dir) }
 	defer func() {
@@ -354,7 +451,7 @@ func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err e
 	// cut by the umask (to 0600 under umask 077), so set both modes
 	// explicitly; os.Chmod does not go through the umask.
 	if err = os.Chmod(dir, 0755); err != nil {
-		return nil, fmt.Errorf("cannot set CA binding directory permissions: %w", err)
+		return 0, nil, fmt.Errorf("cannot set CA binding directory permissions: %w", err)
 	}
 	writeFile := func(name string, data []byte) error {
 		if err := os.WriteFile(name, data, 0644); err != nil {
@@ -363,13 +460,13 @@ func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err e
 		return os.Chmod(name, 0644)
 	}
 	if err = writeFile(filepath.Join(dir, "type"), []byte("ca-certificates")); err != nil {
-		return nil, fmt.Errorf("cannot write CA binding type: %w", err)
+		return 0, nil, fmt.Errorf("cannot write CA binding type: %w", err)
 	}
 	for i, c := range certs {
 		name := filepath.Join(dir, fmt.Sprintf("ca-%d.pem", i))
 		data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})
 		if err = writeFile(name, data); err != nil {
-			return nil, fmt.Errorf("cannot write CA certificate: %w", err)
+			return 0, nil, fmt.Errorf("cannot write CA certificate: %w", err)
 		}
 	}
 
@@ -385,7 +482,7 @@ func addCABinding(f fn.Function, opts *pack.BuildOptions) (cleanup func(), err e
 	// because the directory is our own temporary one, never a user path.
 	opts.ContainerConfig.Volumes = append(slices.Clone(opts.ContainerConfig.Volumes),
 		fmt.Sprintf("%s:%s:%s", dir, path.Join(root, caBindingName), caBindingMountMode))
-	return cleanup, nil
+	return len(certs), cleanup, nil
 }
 
 // readCACerts returns every certificate in the PEM file at path. It fails if

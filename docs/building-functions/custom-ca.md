@@ -59,6 +59,15 @@ adds them to the trust store of the build, one certificate per file
 whatever your umask is. On Linux hosts with SELinux (e.g. Podman on
 Fedora/RHEL) the binding is also relabeled so the build can read it.
 
+The build fails if the certificates were not added. func checks the build log
+for the buildpack's `Added N additional CA certificate(s) to system truststore`
+line, and fails with `the build CA file was not applied` when it is missing or
+reports fewer certificates than the file holds. This happens when the builder
+image has no CA Certificates buildpack for the runtime, or when the build
+cannot read the binding. Without this check such a build could succeed, for
+example from a warm cache that needs no download, while the CA is not trusted.
+Run the build with `-v` to see its log.
+
 ## Runtimes
 
 Checked with the default builders behind a TLS-intercepting proxy:
@@ -88,8 +97,8 @@ bundle, and it is committed with `func.yaml`.
 ### Rust
 
 The Rust buildpacks of the default builder do not include the CA Certificates
-buildpack, so the certificate is not applied and the build cannot download its
-toolchain. There is no workaround yet.
+buildpack, so the certificate is not applied and the build fails with
+`the build CA file was not applied`. There is no workaround yet.
 
 ## git
 

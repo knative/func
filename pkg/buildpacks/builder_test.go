@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	pack "github.com/buildpacks/pack/pkg/client"
+	"github.com/buildpacks/pack/pkg/logging"
 	"knative.dev/func/pkg/builders"
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/scaffolding"
@@ -495,6 +497,7 @@ func TestBuild_CAFile(t *testing.T) {
 				t.Errorf("ca-%d.pem: expected %q, got %q", n, want, c.Subject.CommonName)
 			}
 		}
+		logCAAdded(b, 3)
 		return nil
 	}
 	if err := b.Build(t.Context(), f, nil); err != nil {
@@ -539,6 +542,7 @@ func TestBuild_CAFileBindingRoot(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, "ca-0.pem")); err != nil {
 			t.Error(err)
 		}
+		logCAAdded(b, 1)
 		return nil
 	}
 	if err := b.Build(t.Context(), f, nil); err != nil {
@@ -576,5 +580,138 @@ func TestBuild_CAFileErrors(t *testing.T) {
 				t.Fatalf("expected an error naming %q, got %v", tt.file, err)
 			}
 		})
+	}
+}
+
+// logCAAdded writes the line the Paketo CA Certificates buildpack logs once it
+// has added n certificates to the truststore, as pack forwards it to the
+// builder's logger from the build phase.
+func logCAAdded(b *Builder, n int) {
+	w := logging.GetWriterForLevel(b.logger, logging.InfoLevel)
+	fmt.Fprintf(w, "[builder]   Added %d additional CA certificate(s) to system truststore\n", n)
+}
+
+// TestBuild_CAFileNotApplied ensures a build with a CA file fails unless the
+// build reports its certificates as added to the truststore, as the build
+// would otherwise succeed with the CA silently untrusted.
+func TestBuild_CAFileNotApplied(t *testing.T) {
+	root := t.TempDir()
+	writeCAFile(t, filepath.Join(root, "bundle.pem"), 2)
+
+	for _, tt := range []struct {
+		name    string
+		verbose bool
+		log     func(b *Builder)
+		wantErr bool
+	}{
+		{name: "not reported", log: func(*Builder) {}, wantErr: true},
+		{name: "fewer reported", log: func(b *Builder) { logCAAdded(b, 1) }, wantErr: true},
+		{name: "all reported", log: func(b *Builder) { logCAAdded(b, 2) }},
+		{name: "all reported verbose", verbose: true, log: func(b *Builder) { logCAAdded(b, 2) }},
+		{name: "not reported verbose", verbose: true, log: func(*Builder) {}, wantErr: true},
+		{name: "more reported", log: func(b *Builder) { logCAAdded(b, 3) }},
+		{name: "reported to stderr", log: func(b *Builder) {
+			w := logging.GetWriterForLevel(b.logger, logging.ErrorLevel)
+			fmt.Fprintln(w, "Added 2 additional CA certificate(s) to system truststore")
+		}},
+		{name: "line written in parts", log: func(b *Builder) {
+			w := logging.GetWriterForLevel(b.logger, logging.InfoLevel)
+			fmt.Fprint(w, "[builder]   Added 2 additional CA cert")
+			fmt.Fprint(w, "ificate(s) to system truststore\n")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				i = &mockImpl{}
+				b = NewBuilder(WithImpl(i), WithVerbose(tt.verbose))
+				f = fn.Function{Runtime: "node", Root: root, Local: fn.Local{BuildCAFile: "bundle.pem"}}
+			)
+			i.BuildFn = func(context.Context, pack.BuildOptions) error {
+				tt.log(b)
+				return nil
+			}
+			err := b.Build(t.Context(), f, nil)
+			if tt.wantErr && !errors.Is(err, ErrBuildCANotApplied) {
+				t.Fatalf("expected ErrBuildCANotApplied, got %v", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+// TestBuild_CAFileNotAppliedBuildError ensures a failed build returns its own
+// error rather than ErrBuildCANotApplied.
+func TestBuild_CAFileNotAppliedBuildError(t *testing.T) {
+	root := t.TempDir()
+	writeCAFile(t, filepath.Join(root, "bundle.pem"), 1)
+
+	buildErr := errors.New("build failed")
+	i := &mockImpl{BuildFn: func(context.Context, pack.BuildOptions) error { return buildErr }}
+	f := fn.Function{Runtime: "node", Root: root, Local: fn.Local{BuildCAFile: "bundle.pem"}}
+	err := NewBuilder(WithImpl(i)).Build(t.Context(), f, nil)
+	if !errors.Is(err, buildErr) || errors.Is(err, ErrBuildCANotApplied) {
+		t.Fatalf("expected the build error only, got %v", err)
+	}
+}
+
+// TestBuild_CAFileNotAppliedReuse ensures certificates reported by an earlier
+// build of the same builder do not count for a later one.
+func TestBuild_CAFileNotAppliedReuse(t *testing.T) {
+	root := t.TempDir()
+	writeCAFile(t, filepath.Join(root, "bundle.pem"), 1)
+
+	var (
+		i      = &mockImpl{}
+		b      = NewBuilder(WithImpl(i))
+		f      = fn.Function{Runtime: "node", Root: root, Local: fn.Local{BuildCAFile: "bundle.pem"}}
+		report = true
+	)
+	i.BuildFn = func(context.Context, pack.BuildOptions) error {
+		if report {
+			logCAAdded(b, 1)
+		}
+		return nil
+	}
+	if err := b.Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+	report = false
+	if err := b.Build(t.Context(), f, nil); !errors.Is(err, ErrBuildCANotApplied) {
+		t.Fatalf("expected ErrBuildCANotApplied on the second build, got %v", err)
+	}
+}
+
+// TestBuild_NoCAFileNotChecked ensures builds without a CA file do not look
+// for added certificates.
+func TestBuild_NoCAFileNotChecked(t *testing.T) {
+	i := &mockImpl{BuildFn: func(context.Context, pack.BuildOptions) error { return nil }}
+	f := fn.Function{Runtime: "node", Root: t.TempDir()}
+	if err := NewBuilder(WithImpl(i)).Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCACertsWatcher ensures the added certificates are summed across lines,
+// including a line written in several parts and an unterminated last line.
+func TestCACertsWatcher(t *testing.T) {
+	var w caCertsWatcher
+	for _, s := range []string{
+		"===> BUILDING\n",
+		"[builder] Paketo Buildpack for CA Certificates 3.10.4\n[builder]   Added 2 additional CA cert",
+		"ificate(s) to system truststore\n",
+		"[builder]   Added 1 additional CA certificate(s) to system truststore",
+	} {
+		if _, err := w.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := w.added(); got != 3 {
+		t.Fatalf("expected 3 added certificates, got %d", got)
+	}
+	w.reset()
+	if got := w.added(); got != 0 {
+		t.Fatalf("expected 0 added certificates after reset, got %d", got)
 	}
 }

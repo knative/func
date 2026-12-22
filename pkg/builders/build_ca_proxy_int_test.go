@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -189,6 +190,58 @@ func TestInt_PackBuildCAFileGit(t *testing.T) {
 			}
 			if tt.wantIntercept && !proxy.interceptedAny("github.com") {
 				t.Fatalf("expected git to fetch from github.com through the proxy, intercepted %v", proxy.interceptedHosts())
+			}
+		})
+	}
+}
+
+// TestInt_PackBuildCAFileNotApplied ensures a pack build with a CA file fails
+// when the CA is not added to the build's truststore, instead of succeeding
+// with the CA silently untrusted, as reported in
+// https://github.com/knative/func/issues/4285. Leaving the Paketo CA
+// Certificates buildpack out of the function's buildpacks stands in for a
+// builder without it for the runtime. The build needs no proxy: without the
+// check it succeeds.
+func TestInt_PackBuildCAFileNotApplied(t *testing.T) {
+	_, _, caPEM := newTestCA(t, "func-test-not-applied-ca")
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, caPEM, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name       string
+		buildpacks []string
+		wantErr    bool
+	}{
+		{name: "builder-buildpacks"},
+		{
+			name: "without-ca-certificates",
+			buildpacks: []string{
+				"paketo-buildpacks/node-engine",
+				"paketo-buildpacks/npm-install",
+				"paketo-buildpacks/npm-start",
+			},
+			wantErr: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := fn.New().Init(fn.Function{Name: "node-ca", Runtime: "node", Template: "http", Root: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Build.Builder = builders.Pack
+			f.Build.Buildpacks = tt.buildpacks
+			f.Build.Image = fmt.Sprintf("registry.localtest.me/node-ca:test-%s-%d", tt.name, time.Now().UnixNano())
+			f.Local.BuildCAFile = caFile
+
+			err = buildpacks.NewBuilder(buildpacks.WithVerbose(true)).Build(t.Context(), f, nil)
+			if tt.wantErr && !errors.Is(err, buildpacks.ErrBuildCANotApplied) {
+				t.Fatalf("expected ErrBuildCANotApplied, got %v", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

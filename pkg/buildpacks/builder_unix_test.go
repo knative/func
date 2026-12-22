@@ -39,6 +39,7 @@ func TestBuild_CAFileUmask(t *testing.T) {
 				t.Errorf("%s: expected mode %v, got %v", name, want, got)
 			}
 		}
+		logCAAdded(b, 2)
 		return nil
 	}
 	if err := b.Build(t.Context(), f, nil); err != nil {
