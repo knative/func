@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/openshift/source-to-image/pkg/api"
+	"github.com/openshift/source-to-image/pkg/scripts"
 
 	"knative.dev/func/pkg/builders"
 	fn "knative.dev/func/pkg/functions"
@@ -499,6 +501,59 @@ func Test_ScaffoldWritesToFuncBuild(t *testing.T) {
 			s2iPath := filepath.Join(root, ".s2i")
 			if _, err := os.Stat(s2iPath); err == nil {
 				t.Errorf(".s2i directory should not exist at root level, but found at %s", s2iPath)
+			}
+		})
+	}
+}
+
+// Test_ScriptsURL ensures that S2I can read the scaffolded assemble script
+// from the configured scripts URL, whatever the path of the function is.
+// If it can not, S2I silently uses the assemble script of the builder image.
+func Test_ScriptsURL(t *testing.T) {
+	for _, dir := range []string{"fn", "my fn", "100% fn", "a%20b", "a#b"} {
+		t.Run(dir, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), dir)
+			if err := os.Mkdir(root, 0755); err != nil {
+				t.Fatal(err)
+			}
+			f, err := fn.New().Init(fn.Function{Name: "test", Root: root, Runtime: "go", Registry: "example.com/alice"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s2i.NewScaffolder(false).Scaffold(t.Context(), f, ""); err != nil {
+				t.Fatal(err)
+			}
+
+			var scriptsURL string
+			i := &mockImpl{BuildFn: func(cfg *api.Config) (*api.Result, error) {
+				scriptsURL = cfg.ScriptsURL
+				return nil, nil
+			}}
+			b := s2i.NewBuilder(s2i.WithImpl(i), s2i.WithDockerClient(mockDocker{}))
+			if err := b.Build(t.Context(), f, nil); err != nil {
+				t.Fatal(err)
+			}
+
+			// Read the script as S2I does.
+			r := (&scripts.URLScriptHandler{URL: scriptsURL}).Get("assemble")
+			if r == nil {
+				t.Fatalf("S2I can not parse the scripts URL %q", scriptsURL)
+			}
+			u, err := url.Parse(r.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc, err := (&scripts.FileURLReader{}).Read(u)
+			if err != nil {
+				t.Fatalf("S2I can not read the assemble script from %q: %v", scriptsURL, err)
+			}
+			defer rc.Close()
+			got, err := io.ReadAll(rc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != s2i.GoAssembler {
+				t.Errorf("the script at %q is not the scaffolded assemble script", scriptsURL)
 			}
 		})
 	}
