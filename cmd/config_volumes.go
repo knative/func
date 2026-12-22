@@ -449,9 +449,6 @@ func runRemoveVolume(cmd *cobra.Command, f fn.Function, mountPath string) error 
 		return fmt.Errorf("mount path must be an absolute path (start with /)")
 	}
 	mountPath = path.Clean(mountPath)
-	if mountPath == "/" {
-		return fmt.Errorf("mount path cannot be root '/'")
-	}
 
 	// Find and remove the volume with the specified path
 	var newVolumes []fn.Volume

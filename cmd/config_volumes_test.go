@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -235,49 +237,51 @@ func TestConfigVolumesAdd_MountPathValidation(t *testing.T) {
 	}
 }
 
-// TestConfigVolumesRemove_MountPathValidation ensures invalid mount paths (relative, root '/', '///') are rejected on remove
+// TestConfigVolumesRemove_MountPathValidation ensures relative mount paths are rejected on remove,
+// while an existing root '/' entry can still be removed so users can fix legacy func.yaml files.
 func TestConfigVolumesRemove_MountPathValidation(t *testing.T) {
-	tests := []struct {
-		name        string
-		mountPath   string
-		expectedErr string
-	}{
-		{
-			name:        "relative mount path",
-			mountPath:   "etc/config",
-			expectedErr: "mount path must be an absolute path",
-		},
-		{
-			name:        "root mount path",
-			mountPath:   "/",
-			expectedErr: "mount path cannot be root '/'",
-		},
-		{
-			name:        "clean root mount path",
-			mountPath:   "///",
-			expectedErr: "mount path cannot be root '/'",
-		},
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	root := FromTempDirectory(t)
+	if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root}); err != nil {
+		t.Fatal(err)
 	}
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			viper.Reset()
-			t.Cleanup(viper.Reset)
+	cmd := NewConfigVolumesRemoveCmd()
+	cmd.SetArgs([]string{"--path=" + root, "--mount-path=etc/config"})
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected error for relative mount path, got nil")
+	}
+	if !strings.Contains(err.Error(), "mount path must be an absolute path") {
+		t.Fatalf("expected error containing 'mount path must be an absolute path', got: %v", err)
+	}
+}
 
-			root := FromTempDirectory(t)
-			if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root}); err != nil {
-				t.Fatal(err)
-			}
+func TestConfigVolumesRemove_AllowsRemovingRootPath(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
 
-			cmd := NewConfigVolumesRemoveCmd()
-			cmd.SetArgs([]string{"--path=" + root, "--mount-path=" + tc.mountPath})
-			err := cmd.Execute()
-			if err == nil {
-				t.Fatalf("expected error for mount path %q, got nil", tc.mountPath)
-			}
-			if !strings.Contains(err.Error(), tc.expectedErr) {
-				t.Fatalf("expected error containing %q, got: %v", tc.expectedErr, err)
-			}
-		})
+	root := FromTempDirectory(t)
+	if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "func.yaml"), []byte("specVersion: 0.36.0\nname: test\nruntime: go\ncreated: 2026-01-01T00:00:00Z\nrun:\n  volumes:\n    - path: /\n      configMap: my-cm\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := NewConfigVolumesRemoveCmd()
+	cmd.SetArgs([]string{"--path=" + root, "--mount-path=/"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected removing legacy '/' volume to succeed, got: %v", err)
+	}
+
+	updated, err := fn.NewFunction(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Run.Volumes) != 0 {
+		t.Fatalf("expected 0 remaining volumes, got %d", len(updated.Run.Volumes))
 	}
 }
