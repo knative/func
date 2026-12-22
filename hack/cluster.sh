@@ -440,7 +440,7 @@ spec:
     spec:
       containers:
       - name: registry
-        image: registry:2
+        image: public.ecr.aws/docker/library/registry:2
         ports:
         - containerPort: 5000
           hostPort: 5000

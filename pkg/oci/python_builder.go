@@ -19,7 +19,12 @@ import (
 	fn "knative.dev/func/pkg/functions"
 )
 
-var defaultPythonBase = "python:3.13-slim" // Moving from docker.io.  See issue #2720
+// pythonBaseRepo holds the python base images. It is the AWS mirror of the
+// Docker official images, so builds do not pull from docker.io and are not
+// subject to its rate limits. See issue #2720.
+const pythonBaseRepo = "public.ecr.aws/docker/library/python"
+
+var defaultPythonBase = pythonBaseRepo + ":3.13-slim"
 
 type pythonBuilder struct{}
 
@@ -37,7 +42,7 @@ func (b pythonBuilder) Base(customBase string) string {
 	if len(subMatches) != 2 {
 		return defaultPythonBase
 	}
-	return fmt.Sprintf("python:%s-slim", subMatches[1])
+	return fmt.Sprintf("%s:%s-slim", pythonBaseRepo, subMatches[1])
 }
 
 // Configure gives the python builder a chance to mutate the final
