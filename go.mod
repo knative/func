@@ -73,11 +73,11 @@ require (
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
 	knative.dev/client/pkg v0.0.0-20261110135620-8f0ac119c59f
-	knative.dev/eventing v0.51.1-0.20261221125108-4ec6fa4670dd
+	knative.dev/eventing v0.51.1-0.20261221180207-9584c92b531d
 	knative.dev/func-adapter-kafka v0.2.1-0.20261218020603-ac74baa07951
 	knative.dev/hack v0.0.0-20261126142104-562bef61fc20
 	knative.dev/pkg v0.0.0-20261220170905-5c420018d910
-	knative.dev/serving v0.51.1-0.20261221122107-a329ec90180c
+	knative.dev/serving v0.51.1-0.20261221135017-603bfcc03e54
 	sigs.k8s.io/controller-runtime v0.24.1
 	sigs.k8s.io/yaml v1.6.0
 )

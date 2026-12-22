@@ -1931,8 +1931,8 @@ k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3 h1:jVkFFVfXdXP74B/zbO3hM3hpSFD0x
 k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3/go.mod h1:M2s5JB1lIYP3jzZdorPLHXIPJzt9vv2muW5a6L9DtNM=
 knative.dev/client/pkg v0.0.0-20261110135620-8f0ac119c59f h1:j701Hav5bY8FMylxUUSAE7BDw1dBxaZ8C7bkYi2Qy2s=
 knative.dev/client/pkg v0.0.0-20261110135620-8f0ac119c59f/go.mod h1:p8wjkOsL3po53sARAu43grw0bhczR0CbCPliOk6cj6E=
-knative.dev/eventing v0.51.1-0.20261221125108-4ec6fa4670dd h1:zue4CkkXMosv3+nbZIo2PJ7+Xft0qA+nLhUIvQiCkqc=
-knative.dev/eventing v0.51.1-0.20261221125108-4ec6fa4670dd/go.mod h1:tPf701GQv1CJZWhsPEKb73ThGzwajry35Z/ilWtlyFg=
+knative.dev/eventing v0.51.1-0.20261221180207-9584c92b531d h1:Td0Cygzp0LxesEGGEEzdokquZvPnDmVDg52JmADb4Rk=
+knative.dev/eventing v0.51.1-0.20261221180207-9584c92b531d/go.mod h1:tPf701GQv1CJZWhsPEKb73ThGzwajry35Z/ilWtlyFg=
 knative.dev/func-adapter-kafka v0.2.1-0.20261218020603-ac74baa07951 h1:8UcqJW4iZ6iO8BoVsgATgryw/kssNqmineIfBB/MpGo=
 knative.dev/func-adapter-kafka v0.2.1-0.20261218020603-ac74baa07951/go.mod h1:0NeRY6nsw1Q2Tm6O3er/8aaIX9XHM3gynJafWkAC2i4=
 knative.dev/hack v0.0.0-20261126142104-562bef61fc20 h1:55aJzNKyWEyc2wDlL2Ztg6rQDLXvjdKPEwRSo0dHZec=
@@ -1941,8 +1941,8 @@ knative.dev/networking v0.0.0-20261130011615-7a61f29f5033 h1:w0i4GnpDt3OAzGIX+jv
 knative.dev/networking v0.0.0-20261130011615-7a61f29f5033/go.mod h1:cusgSrTus1CtRHG0n48KVSeQjUkMnlt23Izl1duerKI=
 knative.dev/pkg v0.0.0-20261220170905-5c420018d910 h1:lAPmlbW22TlYsaTglJBQDvXBx9kljh6Kw54IR8A95gM=
 knative.dev/pkg v0.0.0-20261220170905-5c420018d910/go.mod h1:+eLMPafxZ5D/8rt9gU68gy7XzAMRNcQPnecPElHOFfc=
-knative.dev/serving v0.51.1-0.20261221122107-a329ec90180c h1:m5Wdgs2DPxl3Ca4x3jq8uVjHcP9ZB4bkJcbY+wrxEhQ=
-knative.dev/serving v0.51.1-0.20261221122107-a329ec90180c/go.mod h1:p/2+AHXhDaAavs+KQuFavxtFJb3wDIEbDoie8Mr3XG8=
+knative.dev/serving v0.51.1-0.20261221135017-603bfcc03e54 h1:bBdvyXwcwbi4CsB1D3cHt3SivAST/9cMa6XB3tVbPoM=
+knative.dev/serving v0.51.1-0.20261221135017-603bfcc03e54/go.mod h1:p/2+AHXhDaAavs+KQuFavxtFJb3wDIEbDoie8Mr3XG8=
 pgregory.net/rapid v1.2.0 h1:keKAYRcjm+e1F0oAuU5F5+YPAWcyxNNRK2wud503Gnk=
 pgregory.net/rapid v1.2.0/go.mod h1:PY5XlDGj0+V1FCq0o192FdRhpKHGTRIWBgqjDBTrq04=
 rsc.io/binaryregexp v0.2.0/go.mod h1:qTv7/COck+e2FymRvadv62gMdZztPaShugOCi3I+8D8=
