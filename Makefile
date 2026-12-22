@@ -375,6 +375,15 @@ test-e2e-matrix: func-instrumented-bin ## Basic E2E tests (includes core, metada
 	FUNC_E2E_MATRIX=true go test -tags e2e -timeout 120m ./e2e -v -run TestMatrix_
 	go tool covdata textfmt -i=$${FUNC_E2E_GOCOVERDIR:-.coverage} -o coverage.txt
 
+.PHONY: test-e2e-matrix-smoke
+test-e2e-matrix-smoke: func-instrumented-bin ## Matrix tests that need no cluster: func run with each template, host builder by default
+	# Builders from FUNC_E2E_MATRIX_BUILDERS, host by default: the full matrix
+	# tests cover pack and s2i.
+	# Fails if no TestMatrix_Run subtest passed, as when it is renamed.
+	FUNC_E2E_MATRIX=true FUNC_E2E_MATRIX_BUILDERS=$${FUNC_E2E_MATRIX_BUILDERS:-host} go test -tags e2e -timeout 60m ./e2e -v -run '^TestMatrix_Run$$' \
+	  | tee /dev/stderr | grep -c -- '--- PASS: TestMatrix_Run/'
+	go tool covdata textfmt -i=$${FUNC_E2E_GOCOVERDIR:-.coverage} -o coverage.txt
+
 .PHONY: test-e2e-lifecycle
 test-e2e-lifecycle: func-instrumented-bin ## Run lifecycle hook E2E tests (Start, Stop, Ready, Alive)
 	# Runtime and other options can be configured using the FUNC_E2E_* environment variables. see e2e_test.go

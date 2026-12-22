@@ -1,0 +1,187 @@
+# Builds func with an unreleased func-go or func-python and runs func's e2e
+# matrix tests with it, in two stages:
+# - the smoke tests (make test-e2e-matrix-smoke), which need no cluster:
+#   func runs a new function on the host with each template and calls it;
+# - then, on a kind cluster, every matrix test (make test-e2e-matrix): run
+#   with each builder, deploy, remote builds, env handling and the
+#   Python-only tests.
+# A change that breaks the build or the running function fails in the
+# smoke tests, in minutes, and the cluster never starts. A break that
+# shows only in the pack or s2i builds fails in the full run.
+#
+# It runs:
+# - when knative-extensions/func-go or func-python calls it, with the
+#   commit of their pull request or push to main;
+# - on func pull requests that change the paths under pull_request, with
+#   func-go and func-python main. Otherwise a func change that breaks them
+#   first fails on their pull requests;
+# - by hand (workflow_dispatch), with any func and middleware commit.
+# To do the same locally, see hack/use-middleware.sh.
+#
+# func-go and func-python call this file at main, so a change to its path,
+# its inputs or the permissions it needs changes their checks at once.
+name: Middleware E2E
+
+on:
+  workflow_call:
+    inputs:
+      runtime:
+        description: "The middleware's runtime: go or python."
+        required: true
+        type: string
+      middleware-repository:
+        description: "The middleware repository. Empty means knative-extensions/func-<runtime>."
+        required: false
+        type: string
+        default: ""
+      middleware-ref:
+        description: "The middleware branch, tag or commit. Empty means main."
+        required: false
+        type: string
+        default: ""
+      # For a run from a fork, before func's change is on knative/func main.
+      func-repository:
+        description: "The func repository to test with."
+        required: false
+        type: string
+        default: knative/func
+      func-ref:
+        description: "The func branch, tag or commit to test with."
+        required: false
+        type: string
+        default: main
+  pull_request:
+    branches:
+      - main
+    paths:
+      - hack/use-middleware.sh
+      - .github/workflows/middleware-e2e.yaml
+      - e2e/e2e_matrix*.go
+  workflow_dispatch:
+    inputs:
+      runtime:
+        description: "The middleware's runtime."
+        type: choice
+        options: [ 'all', 'go', 'python' ]
+        default: 'all'
+      func-ref:
+        description: "The func branch, tag, commit or refs/pull/<n>/head. Empty means the branch picked above."
+        type: string
+        default: ""
+      middleware-repository:
+        description: "The middleware repository. Empty means knative-extensions/func-<runtime>."
+        type: string
+        default: ""
+      middleware-ref:
+        description: "The middleware branch, tag, commit or refs/pull/<n>/head. Empty means main."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: E2E - ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    # On func pull requests (no inputs), a newer push cancels the run before
+    # it. Called and manual runs get a group of their own: callers set theirs.
+    concurrency:
+      group: middleware-e2e-${{ inputs.runtime == '' && github.ref || github.run_id }}-${{ matrix.runtime }}
+      cancel-in-progress: ${{ inputs.runtime == '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Called: the caller's runtime. By hand: the one picked, or both.
+        # On func pull requests: both.
+        runtime: ${{ fromJSON((inputs.runtime == '' || inputs.runtime == 'all') && '["go","python"]' || format('["{0}"]', inputs.runtime)) }}
+    env:
+      FUNC_CLUSTER_RETRIES: 2 # Cluster allocation retries
+      FUNC_E2E_CLEAN: false # Skip deletes (cluster not reused)
+      FUNC_E2E_VERBOSE: true
+      FUNC_E2E_MATRIX_RUNTIMES: ${{ matrix.runtime }}
+      # The middleware checkout below and the Python archive URL use it.
+      MIDDLEWARE_REPOSITORY: ${{ inputs.middleware-repository || format('knative-extensions/func-{0}', matrix.runtime) }}
+    defaults:
+      run:
+        working-directory: func
+    steps:
+      # Empty func inputs, as by hand or on func pull requests, mean the
+      # commit this run started on.
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.func-repository }}
+          ref: ${{ inputs.func-ref }}
+          path: func
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ env.MIDDLEWARE_REPOSITORY }}
+          ref: ${{ inputs.middleware-ref || 'main' }}
+          path: middleware
+      - uses: knative/actions/setup-go@main
+        with:
+          cache-dependency-path: func/go.sum
+      - uses: endersonmenezes/free-disk-space@v3
+        with:
+          remove_android: true
+          remove_dotnet: true
+          remove_haskell: true
+          remove_swap: true
+          rm_cmd: "rmz" # Faster than rm
+      - name: Setup Python
+        if: matrix.runtime == 'python'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11" # The version functions.yaml tests with
+
+      - name: Use the Middleware
+        env:
+          RUNTIME: ${{ matrix.runtime }}
+        run: |
+          case "$RUNTIME" in
+            go)
+              ./hack/use-middleware.sh go ../middleware
+              ;;
+            python)
+              commit="$(git -C ../middleware rev-parse HEAD)"
+              ./hack/use-middleware.sh python "https://github.com/${MIDDLEWARE_REPOSITORY}/archive/${commit}.tar.gz"
+              ;;
+            *)
+              echo "unknown runtime: ${RUNTIME}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Run Smoke Tests
+        run: make test-e2e-matrix-smoke
+
+      # Allocate Cluster. images.sh builds func-util, which remote builds
+      # scaffold with, so it runs after the middleware is in place.
+      - name: Install Binaries
+        run: ./hack/binaries.sh
+      - name: Raise inotify Limits
+        # Kind's nodes and pods share the host's inotify limits (actions/runner-images#15108).
+        run: sudo sysctl -w fs.inotify.max_user_instances=1280 fs.inotify.max_user_watches=655360
+      - name: Allocate Cluster
+        id: cluster
+        run: ./hack/cluster.sh
+      - name: Start Local Registry
+        run: ./hack/registry.sh
+      - name: Prepare Images
+        run: ./hack/images.sh
+
+      - name: Run E2E Tests
+        run: make test-e2e-matrix
+
+      # Only once a cluster was started: not after the smoke tests failed.
+      - name: Dump Cluster Logs
+        if: always() && steps.cluster.outcome != 'skipped'
+        run: ./hack/dump-logs.sh cluster_log.txt
+      - name: Archive Cluster Logs
+        if: always() && steps.cluster.outcome != 'skipped'
+        uses: actions/upload-artifact@v6
+        with:
+          name: cluster-logs-middleware-${{ matrix.runtime }}
+          path: func/cluster_log.txt
+          retention-days: 7
