@@ -52,9 +52,29 @@ spec:
       name: commit
       default: ''
       type: string
+    - name: applyDeployOverrides
+      type: string
+      default: "false"
+    - name: deployer
+      type: string
+      default: ""
+    - name: serviceAccountName
+      type: string
+      default: ""
+    - name: imagePullSecret
+      type: string
+      default: ""
   tasks:
     - name: build
       params:
+        - name: APPLY_DEPLOY_OVERRIDES
+          value: $(params.applyDeployOverrides)
+        - name: DEPLOYER
+          value: $(params.deployer)
+        - name: SERVICE_ACCOUNT_NAME
+          value: $(params.serviceAccountName)
+        - name: IMAGE_PULL_SECRET
+          value: $(params.imagePullSecret)
         - name: GIT_REPOSITORY
           value: $(params.gitRepository)
         - name: GIT_REVISION
@@ -111,6 +131,14 @@ metadata:
   generateName: {{.PipelineRunName}}
 spec:
   params:
+    - name: applyDeployOverrides
+      value: "{{.ApplyDeployOverrides}}"
+    - name: deployer
+      value: {{printf "%q" .Deployer}}
+    - name: serviceAccountName
+      value: {{printf "%q" .ServiceAccountName}}
+    - name: imagePullSecret
+      value: {{printf "%q" .ImagePullSecret}}
     - name: gitRepository
       value: "{{.RepoUrl}}"
     - name: gitRevision

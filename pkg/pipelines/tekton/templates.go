@@ -94,6 +94,11 @@ type templateData struct {
 
 	// Git commit SHA of the function source
 	Commit string
+
+	ApplyDeployOverrides bool
+	Deployer             string
+	ServiceAccountName   string
+	ImagePullSecret      string
 }
 
 // createPipelineTemplatePAC creates a Pipeline template used for PAC on-cluster build
@@ -434,6 +439,15 @@ func createAndApplyPipelineRunTemplate(f fn.Function, namespace string, labels m
 
 		RepoUrl:  f.Build.Source.URL,
 		Revision: fetch,
+	}
+
+	// A local function built from Git keeps its effective deployment settings.
+	// Deploy-by-reference and direct uploads already carry their own config.
+	if f.Root != "" && f.Build.Source.URL != "" {
+		data.ApplyDeployOverrides = true
+		data.Deployer = f.Deploy.Deployer
+		data.ServiceAccountName = f.Deploy.ServiceAccountName
+		data.ImagePullSecret = f.Deploy.ImagePullSecret
 	}
 
 	var template string
