@@ -12,6 +12,13 @@ import (
 	"strings"
 )
 
+// Extract extracts the tar archive read from input into destDir, replacing
+// what destDir holds. It is used in place of `tar -xmf -` (see func-util).
+//
+// Every entry is created through an os.Root on destDir, so an entry can not
+// be created outside destDir by way of a symlink extracted before it: a
+// symlink "a/b" -> ".." and then "a/b/c" -> ".." would otherwise let
+// "a/b/c/x" be written to the parent of destDir. GNU tar refuses that too.
 func Extract(input io.Reader, destDir string) error {
 	var err error
 
@@ -25,6 +32,12 @@ func Extract(input io.Reader, destDir string) error {
 			return fmt.Errorf("cannot purge dest dir: %w", err)
 		}
 	}
+
+	root, err := os.OpenRoot(destDir)
+	if err != nil {
+		return fmt.Errorf("cannot open dest dir: %w", err)
+	}
+	defer root.Close()
 
 	r := tar.NewReader(input)
 
@@ -67,18 +80,18 @@ func Extract(input io.Reader, destDir string) error {
 		}
 
 		// ensure parent
-		err = os.MkdirAll(filepath.Dir(destPath), os.FileMode(hdr.Mode)&fs.ModePerm|0111)
+		err = root.MkdirAll(filepath.Dir(rel), os.FileMode(hdr.Mode)&fs.ModePerm|0111)
 		if err != nil {
 			return fmt.Errorf("cannot ensure parent: %w", err)
 		}
 
 		switch hdr.Typeflag {
 		case tar.TypeReg:
-			err = writeRegularFile(destPath, os.FileMode(hdr.Mode&0777), r)
+			err = writeRegularFile(root, rel, os.FileMode(hdr.Mode&0777), r)
 		case tar.TypeDir:
-			err = os.MkdirAll(destPath, os.FileMode(hdr.Mode)&fs.ModePerm)
+			err = root.MkdirAll(rel, os.FileMode(hdr.Mode)&fs.ModePerm)
 		case tar.TypeSymlink:
-			err = os.Symlink(linkname, destPath)
+			err = root.Symlink(linkname, rel)
 		default:
 			_, _ = fmt.Printf("unsupported type flag: %d\n", hdr.Typeflag)
 		}
@@ -88,8 +101,8 @@ func Extract(input io.Reader, destDir string) error {
 	}
 }
 
-func writeRegularFile(target string, perm os.FileMode, content io.Reader) error {
-	f, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+func writeRegularFile(root *os.Root, target string, perm os.FileMode, content io.Reader) error {
+	f, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
 		return err
 	}
