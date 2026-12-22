@@ -3539,7 +3539,7 @@ func TestDeploy_ClusterPrecheckWarning(t *testing.T) {
 // a failed precheck stops the deploy before anything is built, pushed or
 // deployed, while a passed one lets it go on.
 func TestDeploy_ClusterPrecheck(t *testing.T) {
-	missing := errors.New("Knative Serving is not installed on the cluster")
+	missing := errors.New("the cluster lacks what the deploy needs")
 	tests := []struct {
 		name         string
 		args         []string
