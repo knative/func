@@ -84,7 +84,16 @@ use_go() {
     (cd "${dir}" && go mod edit -replace knative.dev/func-go=./func-go && go mod tidy)
   done
 
-  echo "Using func-go $(git -C "${src}" rev-parse HEAD 2>/dev/null || echo "(not a git checkout)") from ${src}"
+  # Without its own .git, git would name the commit of a repository around it.
+  local commit="(not a git checkout)" changes
+  if [[ -e "${src}/.git" ]]; then
+    if commit="$(git -C "${src}" rev-parse HEAD)" && changes="$(git -C "${src}" status --porcelain)"; then
+      [[ -z "${changes}" ]] || commit+=" with uncommitted changes"
+    else
+      commit="(git cannot read it)"
+    fi
+  fi
+  echo "Using func-go ${commit} from ${src}"
   (cd "${root}" && grep -H 'knative.dev/func-go =>' templates/go/scaffolding/*/go.mod)
 }
 
