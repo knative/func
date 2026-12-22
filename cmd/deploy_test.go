@@ -3546,10 +3546,10 @@ func TestDeploy_ClusterPrecheck(t *testing.T) {
 		precheckErr  error
 		wantDeployer string
 	}{
-		{name: "default deployer", precheckErr: missing, wantDeployer: "knative"},
+		{name: "default deployer", precheckErr: missing, wantDeployer: deployers.Default},
 		{name: "raw", args: []string{"--deployer", "raw"}, precheckErr: missing, wantDeployer: "raw"},
 		{name: "keda", args: []string{"--deployer", "keda"}, precheckErr: missing, wantDeployer: "keda"},
-		{name: "passed", wantDeployer: "knative"},
+		{name: "passed", wantDeployer: deployers.Default},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
