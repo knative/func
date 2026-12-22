@@ -3,7 +3,9 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/AlecAivazis/survey/v2"
@@ -344,7 +346,7 @@ func runRemoveVolumesPrompt(f fn.Function) (err error) {
 
 	if removed {
 		f.Run.Volumes = newVolumes
-		err = f.Write()
+		err = writeRemovedVolumes(f)
 		if err == nil {
 			fmt.Println("Volume entry was removed from the function configuration")
 		}
@@ -466,10 +468,30 @@ func runRemoveVolume(cmd *cobra.Command, f fn.Function, mountPath string) error 
 	}
 
 	f.Run.Volumes = newVolumes
-	err := f.Write()
+	err := writeRemovedVolumes(f)
 	if err == nil {
 		fmt.Fprintf(cmd.OutOrStderr(), "Volume entry was removed from the function configuration\n")
 		fmt.Fprintf(cmd.OutOrStderr(), "Removed volume at path: %s\n", mountPath)
 	}
 	return err
+}
+
+func writeRemovedVolumes(f fn.Function) error {
+	err := f.Write()
+	if err == nil {
+		return nil
+	}
+	// Allow removing invalid legacy volumes one at a time even when another
+	// remaining volume entry is still invalid (e.g. root '/' or empty source),
+	// while still enforcing all non-volume function validation.
+	check := f
+	check.Run.Volumes = nil
+	if check.Validate() != nil {
+		return err
+	}
+	bb, marshalErr := f.MarshalFuncYaml()
+	if marshalErr != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(f.Root, fn.FunctionFile), bb, 0644)
 }

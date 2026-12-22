@@ -285,3 +285,38 @@ func TestConfigVolumesRemove_AllowsRemovingRootPath(t *testing.T) {
 		t.Fatalf("expected 0 remaining volumes, got %d", len(updated.Run.Volumes))
 	}
 }
+
+func TestConfigVolumesRemove_MultipleInvalidVolumes(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+
+	root := FromTempDirectory(t)
+	if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "func.yaml"), []byte("specVersion: 0.36.0\nname: test\nruntime: go\ncreated: 2026-01-01T00:00:00Z\nrun:\n  volumes:\n    - path: /data\n      secret: \"\"\n    - path: /\n      configMap: my-cm\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove '/' first while '/data' still has an empty secret source.
+	cmd := NewConfigVolumesRemoveCmd()
+	cmd.SetArgs([]string{"--path=" + root, "--mount-path=/"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected removing '/' with another invalid volume present to succeed, got: %v", err)
+	}
+
+	// Remove the remaining invalid '/data' volume.
+	cmd = NewConfigVolumesRemoveCmd()
+	cmd.SetArgs([]string{"--path=" + root, "--mount-path=/data"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("expected removing '/data' to succeed, got: %v", err)
+	}
+
+	updated, err := fn.NewFunction(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.Run.Volumes) != 0 {
+		t.Fatalf("expected 0 remaining volumes, got %d", len(updated.Run.Volumes))
+	}
+}
