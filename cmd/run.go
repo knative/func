@@ -39,12 +39,10 @@ DESCRIPTION
 	Values provided for flags are not persisted to the function's metadata.
 
 	Containerized Runs
-	  You can build your function in a container using the Pack or S2i builders.
-	  On the contrary, non-containerized run is achieved via Host builder which
-	  will use your host OS' environment to build the function. This builder is
-	  currently enabled for Go and Python. Building defaults to using the Host
-	  builder when available. You can alter this by using the --builder flag
-	  eg: --builder=s2i.
+	  By default, the function is built and run in a container. The Host
+	  builder instead builds the function with your host OS' environment and
+	  runs it as a local process. It is available for Go and Python: use
+	  --builder=host.
 
 	Process Scaffolding
 	  This is an Experimental Feature currently available only to Go and Python
