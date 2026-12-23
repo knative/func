@@ -1390,7 +1390,7 @@ func TestKafkaSidecarContainer_EnvNameContract(t *testing.T) {
 func assertNoZeroFields(t *testing.T, v reflect.Value, path string) {
 	t.Helper()
 	switch v.Kind() {
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v.IsNil() {
 			t.Errorf("fixture field %s is nil; populate every run.kafka field so the env-name contract covers it", path)
 			return

@@ -46,8 +46,9 @@ func newClientWithPodmanService() (dockerClient client.APIClient, dockerHost str
 		_ = os.RemoveAll(tmpDir)
 
 		select {
-		case <-waitErrCh:
-			// the podman service has been shutdown, we don't care about error
+		case err := <-waitErrCh:
+			// The process was signaled. Wait reports that exit, which is expected.
+			_ = err
 			return
 		case <-time.After(time.Second * 1):
 			// failed to gracefully shutdown the podman service, sending SIGKILL
