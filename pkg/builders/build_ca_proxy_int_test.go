@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/blang/semver/v4"
+	"github.com/moby/moby/client"
 
 	"knative.dev/func/pkg/builders"
 	"knative.dev/func/pkg/buildpacks"
@@ -232,7 +236,13 @@ func TestInt_PackBuildCAFileNotApplied(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.Build.Builder = builders.Pack
-			f.Build.Buildpacks = tt.buildpacks
+			if len(tt.buildpacks) > 0 {
+				builderImage, err := buildpacks.BuilderImage(f, builders.Pack)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.Build.Buildpacks = newestBuilderBuildpacks(t, builderImage, tt.buildpacks...)
+			}
 			f.Build.Image = fmt.Sprintf("registry.localtest.me/node-ca:test-%s-%d", tt.name, time.Now().UnixNano())
 			f.Local.BuildCAFile = caFile
 
@@ -245,6 +255,52 @@ func TestInt_PackBuildCAFileNotApplied(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newestBuilderBuildpacks pins each buildpack id to its newest version in the
+// builder image, as pack refuses an id the builder has in more than one
+// version, as it has node-engine. The builder image must be pulled already.
+func newestBuilderBuildpacks(t *testing.T, builderImage string, ids ...string) []string {
+	t.Helper()
+	cli, err := client.New(client.FromEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	inspect, err := cli.ImageInspect(t.Context(), builderImage)
+	if err != nil {
+		t.Fatalf("failed to inspect builder image %s: %v", builderImage, err)
+	}
+	var metadata struct {
+		Buildpacks []struct {
+			ID      string `json:"id"`
+			Version string `json:"version"`
+		} `json:"buildpacks"`
+	}
+	if err := json.Unmarshal([]byte(inspect.Config.Labels["io.buildpacks.builder.metadata"]), &metadata); err != nil {
+		t.Fatalf("failed to read the buildpacks of builder image %s: %v", builderImage, err)
+	}
+	pinned := make([]string, len(ids))
+	for i, id := range ids {
+		var newest *semver.Version
+		for _, bp := range metadata.Buildpacks {
+			if bp.ID != id {
+				continue
+			}
+			v, err := semver.Parse(bp.Version)
+			if err != nil {
+				t.Fatalf("buildpack %s has version %q: %v", id, bp.Version, err)
+			}
+			if newest == nil || v.GT(*newest) {
+				newest = &v
+			}
+		}
+		if newest == nil {
+			t.Fatalf("builder image %s has no buildpack %s", builderImage, id)
+		}
+		pinned[i] = id + "@" + newest.String()
+	}
+	return pinned
 }
 
 // newRuntimeFunction creates a function from the runtime's http template whose
