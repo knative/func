@@ -141,9 +141,8 @@ func (b *Builder) Build(ctx context.Context, f fn.Function, platforms []fn.Platf
 		buildpacks = defaultBuildpacks[f.Runtime]
 	}
 
-	// Reading .funcignore file (user patterns only — pack handles its own
-	// build context and needs access to directories like .func/build)
-	excludes := fn.ParseFuncIgnore(f.Root)
+	// Pack needs .func/build, so only add .env from the default exclusions.
+	excludes := append(fn.ParseFuncIgnore(f.Root), ".env")
 	// Pack build options
 	opts := pack.BuildOptions{
 		GroupID:        -1,
