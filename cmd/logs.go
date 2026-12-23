@@ -18,6 +18,7 @@ import (
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
 	"knative.dev/func/pkg/knative"
+	"knative.dev/func/pkg/utils"
 )
 
 // logGatherer writes the logs of a container of the pods matching a selector.
@@ -31,7 +32,7 @@ func NewLogsCmd(newClient ClientFactory) *cobra.Command {
 // tests to exercise the command without a cluster.
 func newLogsCmd(newClient ClientFactory, gather logGatherer) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "logs",
+		Use:   "logs [name]",
 		Short: "Print or stream logs from a deployed function",
 		Long: `Print or stream logs from a deployed function
 
@@ -73,10 +74,11 @@ sidecar rather than those of the function.
 {{rootCmdUse}} logs --container ` + k8s.KafkaSidecarName + `
 `,
 		SuggestFor:        []string{"log", "tail"},
+		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: CompleteFunctionList,
 		PreRunE:           bindEnv("name", "namespace", "path", "since", "tail", "follow", "container", "verbose"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runLogs(cmd, newClient, gather)
+			return runLogs(cmd, args, newClient, gather)
 		},
 	}
 
@@ -100,8 +102,8 @@ sidecar rather than those of the function.
 	return cmd
 }
 
-func runLogs(cmd *cobra.Command, newClient ClientFactory, gather logGatherer) error {
-	cfg, err := newLogsConfig(cmd)
+func runLogs(cmd *cobra.Command, args []string, newClient ClientFactory, gather logGatherer) error {
+	cfg, err := newLogsConfig(cmd, args)
 	if err != nil {
 		return err
 	}
@@ -266,7 +268,7 @@ type logsConfig struct {
 	Verbose   bool
 }
 
-func newLogsConfig(cmd *cobra.Command) (cfg logsConfig, err error) {
+func newLogsConfig(cmd *cobra.Command, args []string) (cfg logsConfig, err error) {
 	cfg = logsConfig{
 		Name:      viper.GetString("name"),
 		Namespace: viper.GetString("namespace"),
@@ -276,6 +278,16 @@ func newLogsConfig(cmd *cobra.Command) (cfg logsConfig, err error) {
 		Follow:    viper.GetBool("follow"),
 		Container: viper.GetString("container"),
 		Verbose:   viper.GetBool("verbose"),
+	}
+
+	if len(args) > 0 {
+		if cmd.Flags().Changed("name") {
+			return cfg, errors.New("cannot specify the name both as an argument and with --name")
+		}
+		if err = utils.ValidateFunctionName(args[0]); err != nil {
+			return
+		}
+		cfg.Name = args[0]
 	}
 
 	if cfg.Name == "" && cmd.Flags().Changed("namespace") {
