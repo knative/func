@@ -126,14 +126,13 @@ check-lint: $(BIN_GOLANGCI_LINT) ## Run golangci-lint
 # cmd/func-util/main.go is behind "exclude_graphdriver_btrfs || !cgo", so the
 # default build context compiles only socat.go and every other check in this
 # file silently skips it: go vet, golangci-lint and go test all read the
-# default context. The sole compile of it anywhere is publish-utils-image in
-# functions.yaml, which needs: build and so runs only on a push to main. A type
-# error there therefore passes every pull-request check and first fails after
-# merge. Vet with the tag so the file is type-checked where the error is cheap.
+# default context. Vet and test with the tag so deployment entrypoints are
+# type-checked and exercised before merge.
 .PHONY: check-build-tags
-check-build-tags: ## Type-check sources the default build context excludes
+check-build-tags: ## Type-check and test sources the default build context excludes
 	@echo "Type-checking build-tagged sources..."
 	go vet -tags exclude_graphdriver_btrfs ./cmd/func-util/
+	go test -tags exclude_graphdriver_btrfs ./cmd/func-util/
 
 .PHONY: check-goimports
 check-goimports: $(BIN_GOIMPORTS) ## Check Go import formatting
