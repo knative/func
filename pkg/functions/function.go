@@ -625,20 +625,24 @@ func NewFunction(root string) (f Function, err error) {
 	}
 	var functionMarshallingError error
 	var functionMigrationError error
-	if marshallingErr := yaml.Unmarshal(bb, &f); marshallingErr != nil {
+	marshallingErr := yaml.Unmarshal(bb, &f)
+	if marshallingErr != nil {
 		functionMarshallingError = formatUnmarshalError(marshallingErr) // human-friendly unmarshalling errors
 	}
+	specVersion := f.SpecVersion
 	if f, err = f.Migrate(); err != nil {
 		functionMigrationError = err
 	}
-	// Only if migration fail return errors to the user. include marshalling error if present
-	if functionMigrationError != nil {
+	// Return errors to the user. include marshalling error if present
+	if functionMigrationError != nil || (marshallingErr != nil && !isLegacyTypeError(marshallingErr, specVersion)) {
 		//returning both  migrations and marshalling errors to the user
 		errorText := "Error: \n"
 		if functionMarshallingError != nil {
 			errorText += "Marshalling: " + functionMarshallingError.Error()
 		}
-		errorText += "\n" + "Migration: " + functionMigrationError.Error()
+		if functionMigrationError != nil {
+			errorText += "\n" + "Migration: " + functionMigrationError.Error()
+		}
 		return Function{}, errors.New(errorText)
 	}
 
@@ -651,6 +655,24 @@ func NewFunction(root string) (f Function, err error) {
 	f.Build.Image, err = f.getLastBuiltImage()
 
 	return
+}
+
+func isLegacyTypeError(err error, specVersion string) bool {
+	var typeError *yaml.TypeError
+	if !errors.As(err, &typeError) {
+		return false
+	}
+	if specVersion != "" {
+		if v, err := semver.Parse(specVersion); err != nil || v.GTE(semver.MustParse("0.34.0")) {
+			return false
+		}
+	}
+	for _, e := range typeError.Errors {
+		if !strings.Contains(e, "cannot unmarshal !!str ") || !strings.HasSuffix(e, " into functions.BuildSpec") {
+			return false
+		}
+	}
+	return true
 }
 
 // Validate function is logically correct, returning a bundled, and quite
