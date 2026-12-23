@@ -359,7 +359,7 @@ func Test_createAndApplyPipelineRunTemplate_NoRoot(t *testing.T) {
 	if err := createAndApplyPipelineTemplate(f, "test-ns", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := createAndApplyPipelineRunTemplate(f, "test-ns", nil, ""); err != nil {
+	if _, err := createAndApplyPipelineRunTemplate(f, "test-ns", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, param := range run.Spec.Params {
@@ -372,6 +372,41 @@ func Test_createAndApplyPipelineRunTemplate_NoRoot(t *testing.T) {
 		return
 	}
 	t.Fatal("buildEnvs param not found in generated PipelineRun")
+}
+
+// Test_createAndApplyPipelineTemplate_Exists ensures a redeploy updates the
+// function's Pipeline, whose name stays the same.
+func Test_createAndApplyPipelineTemplate_Exists(t *testing.T) {
+	client := fake.New()
+	client.Stubs.Get = func(obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+		existing := &unstructured.Unstructured{}
+		existing.SetGroupVersionKind(obj.GroupVersionKind())
+		existing.SetNamespace(obj.GetNamespace())
+		existing.SetName(obj.GetName())
+		return existing, nil
+	}
+	client.Stubs.Create = func(obj *unstructured.Unstructured) error {
+		t.Errorf("created pipeline %q, which exists", obj.GetName())
+		return nil
+	}
+	var updated string
+	client.Stubs.Update = func(obj *unstructured.Unstructured) error {
+		updated = obj.GetName()
+		return nil
+	}
+	old := manifestivalClient
+	t.Cleanup(func() { manifestivalClient = old })
+	manifestivalClient = func() (manifestival.Client, error) { return client, nil }
+
+	f := fn.Function{Name: "my-func", Runtime: "go", Registry: TestRegistry}
+	f.Build.Builder = builders.Pack
+	f.Deploy.Image = "example.com/alice/my-func"
+	if err := createAndApplyPipelineTemplate(f, "test-ns", nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := getPipelineName(f); updated != want {
+		t.Errorf("updated pipeline: got %q, want %q", updated, want)
+	}
 }
 
 func Test_createAndApplyPipelineRunTemplate(t *testing.T) {
@@ -398,7 +433,7 @@ func Test_createAndApplyPipelineRunTemplate(t *testing.T) {
 			f.Image = "docker.io/alice/" + f.Name
 			f.Registry = TestRegistry
 
-			if err := createAndApplyPipelineRunTemplate(f, tt.namespace, tt.labels, f.Name+"-registry-auth"); (err != nil) != tt.wantErr {
+			if _, err := createAndApplyPipelineRunTemplate(f, tt.namespace, tt.labels, f.Name+"-registry-auth"); (err != nil) != tt.wantErr {
 				t.Errorf("createAndApplyPipelineRunTemplate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})

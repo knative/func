@@ -378,10 +378,11 @@ func sourceRevision(f fn.Function) (fetch, label string) {
 	return f.Build.Source.Revision, label
 }
 
-// createAndApplyPipelineRunTemplate creates and applies PipelineRun template for a standard on-cluster build
-// all resources are created on the fly, if there's a PipelineRun defined in the project directory, it is used instead
+// createAndApplyPipelineRunTemplate creates the PipelineRun of a standard on-cluster build
+// it returns the name of the PipelineRun, which is new on each call, so the project directory cannot supply one:
+// createAndApplyResource refuses a file whose resource has another name
 // secretName is the registry Secret the build mounts its login from; empty leaves the build without one
-func createAndApplyPipelineRunTemplate(f fn.Function, namespace string, labels map[string]string, secretName string) error {
+func createAndApplyPipelineRunTemplate(f fn.Function, namespace string, labels map[string]string, secretName string) (string, error) {
 	contextDir := f.Build.Source.Dir
 	if contextDir == "" && f.Build.Builder == builders.S2I {
 		// TODO(lkingland): could instead update S2I to interpret empty string
@@ -429,7 +430,7 @@ func createAndApplyPipelineRunTemplate(f fn.Function, namespace string, labels m
 		BuildEnvs:     buildEnvs,
 
 		PipelineName:    getPipelineName(f),
-		PipelineRunName: getPipelineRunGenerateName(f),
+		PipelineRunName: getPipelineRunName(f),
 		PvcName:         getPipelinePvcName(f),
 		SecretName:      secretName,
 
@@ -457,18 +458,21 @@ func createAndApplyPipelineRunTemplate(f fn.Function, namespace string, labels m
 	case builders.S2I:
 		template = s2iRunTemplate
 	default:
-		return builders.ErrBuilderNotSupported{Builder: f.Build.Builder}
+		return "", builders.ErrBuilderNotSupported{Builder: f.Build.Builder}
 	}
 
-	return createAndApplyResource(f.Root, pipelineFileName, template, "pipelinerun", getPipelineRunGenerateName(f), namespace, data)
+	return data.PipelineRunName, createAndApplyResource(f.Root, pipelineFileName, template, "pipelinerun", data.PipelineRunName, namespace, data)
 }
 
 // allows simple mocking in unit tests
 var manifestivalClient = k8s.GetManifestivalClient
 
 // createAndApplyResource tries to create and apply a resource to the k8s cluster from the input template and data,
-// if there's the same resource already created in the project directory, it is used instead.
+// or from fileName in the project directory if it exists. It refuses a file whose resource is of
+// another kind, name or namespace.
 // An empty projectRoot (a function loaded from git) has no such directory.
+// It updates a resource that exists already, but not a PipelineRun, which has to be new: for one it returns
+// the cluster's error.
 func createAndApplyResource(projectRoot, fileName, fileTemplate, kind, resourceName, namespace string, data interface{}) error {
 	var source manifestival.Source
 
@@ -509,9 +513,6 @@ func createAndApplyResource(projectRoot, fileName, fileTemplate, kind, resourceN
 	}
 
 	existingResourceName := resources[0].GetName()
-	if kind == "pipelinerun" {
-		existingResourceName = resources[0].GetGenerateName()
-	}
 	if existingResourceName != resourceName {
 		return fmt.Errorf("error creating pipeline resources: expected resource name in file %q is %q, but got %q", filePath, resourceName, existingResourceName)
 	}
@@ -526,5 +527,8 @@ func createAndApplyResource(projectRoot, fileName, fileTemplate, kind, resourceN
 		return err
 	}
 
+	if kind == "pipelinerun" {
+		return m.Client.Create(&m.Resources()[0])
+	}
 	return m.Apply()
 }

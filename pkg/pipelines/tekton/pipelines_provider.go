@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -249,36 +248,15 @@ func (pp *PipelinesProvider) Run(ctx context.Context, f fn.Function) (string, fn
 		f.Registry = registry
 	}
 
-	err = createAndApplyPipelineRunTemplate(f, namespace, labels, secretName)
+	pipelineRun, err := runPipelineRun(ctx, client, f, namespace, labels, secretName, func(ctx context.Context, name string) error {
+		return pp.watchPipelineRunProgress(ctx, name, namespace)
+	})
 	if err != nil {
-		return "", f, fmt.Errorf("problem in creating pipeline run: %v", err)
+		return "", f, err
 	}
 
-	// we need to give k8s time to actually create the Pipeline Run
-	time.Sleep(1 * time.Second)
-
-	newestPipelineRun, err := findNewestPipelineRunWithRetry(ctx, f, namespace, client)
-	if err != nil {
-		return "", f, fmt.Errorf("problem in listing pipeline runs: %v", err)
-	}
-
-	err = pp.watchPipelineRunProgress(ctx, newestPipelineRun, namespace)
-	if err != nil {
-		if !errors.Is(err, context.Canceled) {
-			return "", f, fmt.Errorf("problem in watching started pipeline run: %v", err)
-		}
-		// TODO replace deletion with pipeline-run cancellation
-		_ = client.PipelineRuns(namespace).Delete(context.TODO(), newestPipelineRun.Name, metav1.DeleteOptions{})
-		return "", f, fmt.Errorf("pipeline run cancelled: %w", context.Canceled)
-	}
-
-	newestPipelineRun, err = client.PipelineRuns(namespace).Get(ctx, newestPipelineRun.Name, metav1.GetOptions{})
-	if err != nil {
-		return "", f, fmt.Errorf("problem in retrieving pipeline run status: %v", err)
-	}
-
-	if newestPipelineRun.Status.GetCondition(apis.ConditionSucceeded).Status == corev1.ConditionFalse {
-		message := getFailedPipelineRunLog(ctx, client, newestPipelineRun, namespace)
+	if pipelineRun.Status.GetCondition(apis.ConditionSucceeded).Status == corev1.ConditionFalse {
+		message := getFailedPipelineRunLog(ctx, client, pipelineRun, namespace)
 		return "", f, fmt.Errorf("function pipeline run has failed with message: \n\n%s", message)
 	}
 
@@ -313,6 +291,33 @@ func (pp *PipelinesProvider) Run(ctx context.Context, f fn.Function) (string, fn
 	}
 
 	return obj.Route, f, nil
+}
+
+// runPipelineRun creates the PipelineRun of f's build, has watch follow it
+// until it ends, and returns it as it ended. If ctx is cancelled during the
+// watch, it deletes the run. Each step uses the name of the run created here,
+// since a concurrent build of the function may have a run in the namespace too.
+func runPipelineRun(ctx context.Context, client pipelineClient.PipelineRunsGetter, f fn.Function, namespace string, labels map[string]string, secretName string, watch func(ctx context.Context, name string) error) (*v1.PipelineRun, error) {
+	name, err := createAndApplyPipelineRunTemplate(f, namespace, labels, secretName)
+	if err != nil {
+		return nil, fmt.Errorf("problem in creating pipeline run: %v", err)
+	}
+
+	err = watch(ctx, name)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			return nil, fmt.Errorf("problem in watching started pipeline run: %v", err)
+		}
+		// TODO replace deletion with pipeline-run cancellation
+		_ = client.PipelineRuns(namespace).Delete(context.TODO(), name, metav1.DeleteOptions{})
+		return nil, fmt.Errorf("pipeline run cancelled: %w", context.Canceled)
+	}
+
+	pr, err := client.PipelineRuns(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("problem in retrieving pipeline run status: %v", err)
+	}
+	return pr, nil
 }
 
 // Creates tar stream with the function sources as they were in "./source" directory.
@@ -547,7 +552,7 @@ func (pp *PipelinesProvider) removeClusterResources(ctx context.Context, f fn.Fu
 
 // watchPipelineRunProgress watches the progress of the input PipelineRun
 // and prints detailed description of the currently executed Tekton Task.
-func (pp *PipelinesProvider) watchPipelineRunProgress(ctx context.Context, pr *v1.PipelineRun, namespace string) error {
+func (pp *PipelinesProvider) watchPipelineRunProgress(ctx context.Context, name string, namespace string) error {
 	taskProgressMsg := map[string]string{
 		"fetch-sources": "Fetching git repository with the function source code",
 		"build":         "Building function image on the cluster",
@@ -559,7 +564,7 @@ func (pp *PipelinesProvider) watchPipelineRunProgress(ctx context.Context, pr *v
 		return err
 	}
 
-	prTracker := pipelinerun.NewTracker(pr.Name, namespace, clients)
+	prTracker := pipelinerun.NewTracker(name, namespace, clients)
 	trChannel := prTracker.Monitor([]string{})
 	ctxDone := ctx.Done()
 	wg := sync.WaitGroup{}
@@ -629,37 +634,6 @@ func getFailedPipelineRunLog(ctx context.Context, client *pipelineClient.TektonV
 	}
 
 	return message
-}
-
-// findNewestPipelineRunWithRetry tries to find newest Pipeline Run for the input function
-func findNewestPipelineRunWithRetry(ctx context.Context, f fn.Function, namespace string, client *pipelineClient.TektonV1Client) (*v1.PipelineRun, error) {
-	l := k8slabels.SelectorFromSet(k8slabels.Set(map[string]string{fnlabels.FunctionNameKey: f.Name}))
-	listOptions := metav1.ListOptions{
-		LabelSelector: l.String(),
-	}
-
-	var newestPipelineRun *v1.PipelineRun
-	for attempt := 1; attempt <= 3; attempt++ {
-		prs, err := client.PipelineRuns(namespace).List(ctx, listOptions)
-		if err != nil {
-			return nil, fmt.Errorf("problem in listing pipeline runs: %v", err)
-		}
-
-		for _, pr := range prs.Items {
-			currentPipelineRun := pr
-			// Compare creation, not start: the run just created may not have started yet.
-			if newestPipelineRun == nil || currentPipelineRun.CreationTimestamp.After(newestPipelineRun.CreationTimestamp.Time) {
-				newestPipelineRun = &currentPipelineRun
-			}
-		}
-
-		// If a non-nil newestPipelineRun is found, break the retry loop
-		if newestPipelineRun != nil {
-			return newestPipelineRun, nil
-		}
-	}
-
-	return nil, fmt.Errorf("problem in listing pipeline runs: haven't found any")
 }
 
 // allows simple mocking in unit tests, use with caution regarding concurrency
