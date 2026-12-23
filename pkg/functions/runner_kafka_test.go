@@ -523,7 +523,7 @@ func TestWaitForFunctionHTTP_NotReady(t *testing.T) {
 	job := &Job{Host: "127.0.0.1", Port: port}
 
 	err = waitForFunctionHTTP(t.Context(), job, 1500*time.Millisecond)
-	if err == nil || !strings.Contains(err.Error(), "reported not ready (503)") {
+	if err == nil || !strings.Contains(err.Error(), "answered 503 (not ready)") {
 		t.Fatalf("expected a function stuck at 503 to fail as not ready, got %v", err)
 	}
 
@@ -534,6 +534,35 @@ func TestWaitForFunctionHTTP_NotReady(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed < time.Second {
 		t.Fatalf("the wait ended after %v, while the function still answered 503", elapsed)
+	}
+}
+
+// TestWaitForFunctionHTTP_NotReadyProbeCutOff ensures a function that
+// answered 503 still fails as not ready when the start timeout cuts off the
+// probe after it, rather than as not answering.
+func TestWaitForFunctionHTTP_NotReadyProbeCutOff(t *testing.T) {
+	var probes atomic.Int32
+	function := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if probes.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		// Hold every later probe until the start timeout cuts it off.
+		<-r.Context().Done()
+	}))
+	t.Cleanup(function.Close)
+	_, port, err := net.SplitHostPort(function.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := &Job{Host: "127.0.0.1", Port: port}
+
+	err = waitForFunctionHTTP(t.Context(), job, 1500*time.Millisecond)
+	if probes.Load() < 2 {
+		t.Fatalf("the function was probed %d times, want a probe after the 503", probes.Load())
+	}
+	if err == nil || !strings.Contains(err.Error(), "answered 503 (not ready)") {
+		t.Fatalf("expected a function that answered 503 to fail as not ready, got %v", err)
 	}
 }
 
