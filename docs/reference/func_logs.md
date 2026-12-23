@@ -20,7 +20,7 @@ sidecar rather than those of the function.
 
 
 ```
-func logs
+func logs [name]
 ```
 
 ### Examples
