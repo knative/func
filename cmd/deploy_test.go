@@ -244,7 +244,7 @@ func testConfigPrecedence(cmdFn commandConstructor, t *testing.T) {
 	root := FromTempDirectory(t)
 	t.Setenv("XDG_CONFIG_HOME", home) // sets registry.example.com/global
 	f := fn.Function{Runtime: "go", Root: root, Name: "f"}
-	if f, err = fn.New().Init(f); err != nil {
+	if _, err = fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmdFn(clientFn).Execute(); err != nil {
@@ -1393,8 +1393,7 @@ func TestDeploy_Namespace(t *testing.T) {
 
 	// A function which will be repeatedly, mockingly deployed
 	f := fn.Function{Root: root, Runtime: "go", Registry: TestRegistry}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1558,8 +1557,7 @@ func TestDeploy_NamespaceRedeployWarning(t *testing.T) {
 		Root:    root,
 		Deploy:  fn.DeploySpec{Namespace: "funcns", Deployer: deployers.Default},
 	}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1585,7 +1583,7 @@ func TestDeploy_NamespaceRedeployWarning(t *testing.T) {
 	}
 
 	// Ensure the function was saved as having been deployed to the correct ns
-	f, err = fn.NewFunction(root)
+	f, err := fn.NewFunction(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1610,7 +1608,7 @@ func TestDeploy_NamespaceUpdateWarning(t *testing.T) {
 			Deployer:  deployers.Default,
 		},
 	}
-	f, err := fn.New().Init(f)
+	_, err := fn.New().Init(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1668,7 +1666,7 @@ func TestDeploy_BasicRedeployInCorrectNamespace(t *testing.T) {
 		Root:     root,
 		Registry: TestRegistry,
 	}
-	f, err := fn.New().Init(f)
+	_, err := fn.New().Init(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1708,7 +1706,7 @@ func TestDeploy_BasicRedeployPipelinesCorrectNamespace(t *testing.T) {
 		Root:     root,
 		Registry: TestRegistry,
 	}
-	f, err := fn.New().Init(f)
+	_, err := fn.New().Init(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1760,8 +1758,7 @@ func TestDeploy_NamespaceChangePreservesExternalRegistry(t *testing.T) {
 		Registry: "docker.io/user",
 		Deploy:   fn.DeploySpec{Namespace: "ns1", Deployer: deployers.Default},
 	}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1795,8 +1792,7 @@ func TestDeploy_NamespaceChangeUpdatesInternalRegistry(t *testing.T) {
 		Registry: "image-registry.openshift-image-registry.svc:5000/ns1",
 		Deploy:   fn.DeploySpec{Namespace: "ns1", Deployer: deployers.Default},
 	}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1924,8 +1920,7 @@ func testRegistryLoads(cmdFn commandConstructor, t *testing.T) {
 		Runtime:  "go",
 		Registry: "example.com/alice",
 	}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1936,7 +1931,7 @@ func testRegistryLoads(cmdFn commandConstructor, t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f, err = fn.NewFunction(root)
+	f, err := fn.NewFunction(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2212,8 +2207,7 @@ func TestDeploy_UnsetFlag(t *testing.T) {
 
 	// Create a function
 	f := fn.Function{Runtime: "go", Root: root, Registry: TestRegistry}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2226,7 +2220,7 @@ func TestDeploy_UnsetFlag(t *testing.T) {
 	}
 
 	// Load the function and confirm the domain was persisted
-	f, err = fn.NewFunction(root)
+	f, err := fn.NewFunction(root)
 	if err != nil {
 		t.Fatal(err)
 	}
