@@ -185,8 +185,14 @@ check-eof: ## Check files end with newlines
 			fi; \
 		done | grep . && exit 1 || true
 
+# v2.15.0 is the linter knative/actions installs. go install verifies the
+# module with the checksum database and builds the binary with the toolchain
+# in use, so a newer Go does not meet a binary built with the previous one.
+# The upstream install script rejects this release: its checksum file lists an
+# .sbom.json line, and the script compares the archive against that hash.
 $(BIN_GOLANGCI_LINT):
-	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b ./bin v2.11.4
+	@echo "Installing golangci-lint..."
+	@GOBIN=$(PWD)/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
 $(BIN_MISSPELL):
 	@echo "Installing misspell..."
