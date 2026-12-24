@@ -140,7 +140,7 @@ func TestClient_New_RunDataDir(t *testing.T) {
 
 	userDirective := fmt.Sprintf("# /%v", fn.RunDataDir) // User explicitly commented
 	funcDirective := fmt.Sprintf("/%v", fn.RunDataDir)
-	if err = os.WriteFile(filepath.Join(root, ".gitignore"), []byte(userDirective+"/n"), os.ModePerm); err != nil {
+	if err = os.WriteFile(filepath.Join(root, ".gitignore"), []byte(userDirective+"\n"), os.ModePerm); err != nil {
 		t.Fatal(err)
 	}
 	f = fn.Function{Root: root, Runtime: "go", Registry: TestRegistry, Namespace: TestNamespace}
@@ -173,7 +173,7 @@ func TestClient_New_RunDataDir(t *testing.T) {
 	root, rm = Mktemp(t)
 	defer rm()
 	userDirective = fmt.Sprintf("#/%v", fn.RunDataDir) // User explicitly commented but without space
-	if err = os.WriteFile(filepath.Join(root, ".gitignore"), []byte(userDirective+"/n"), os.ModePerm); err != nil {
+	if err = os.WriteFile(filepath.Join(root, ".gitignore"), []byte(userDirective+"\n"), os.ModePerm); err != nil {
 		t.Fatal(err)
 	}
 	f = fn.Function{Root: root, Runtime: "go", Registry: TestRegistry, Namespace: TestNamespace}
@@ -202,6 +202,47 @@ func TestClient_New_RunDataDir(t *testing.T) {
 	// If this turns out to be necessary, we will need to add the test cases
 	// and have the implementation actually parse the file rather than simple
 	// line prefix checks.
+}
+
+// TestClient_New_RunDataDirSimilarEntries ensures that only the exact .func
+// entry, commented out or not, stops it from being added to .gitignore.
+func TestClient_New_RunDataDirSimilarEntries(t *testing.T) {
+	tests := []struct {
+		line  string
+		added bool
+	}{
+		{"/.funcignore", true},
+		{"# /.funcignore", true},
+		{"#/.funcignore", true},
+		{" /.func", true},
+		{"/.func", false},
+		{"/.func/", false},
+		{"/.func ", false},
+		{"# /.func/", false},
+		{"#/.func/", false},
+	}
+	for _, test := range tests {
+		t.Run(test.line, func(t *testing.T) {
+			root, rm := Mktemp(t)
+			defer rm()
+
+			gitignore := filepath.Join(root, ".gitignore")
+			if err := os.WriteFile(gitignore, []byte(test.line+"\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			f := fn.Function{Root: root, Runtime: "go", Registry: TestRegistry, Namespace: TestNamespace}
+			if _, _, err := fn.New(fn.WithDeployer(mock.NewDeployer())).New(t.Context(), f); err != nil {
+				t.Fatal(err)
+			}
+			content, err := os.ReadFile(gitignore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if added := strings.Contains(string(content), "\n/.func\n"); added != test.added {
+				t.Fatalf("expected added = %v, got %v:\n%s", test.added, added, content)
+			}
+		})
+	}
 }
 
 // TestClient_New_RuntimeRequired ensures that the runtime is an expected value.
