@@ -14,7 +14,7 @@ import { Context, StructuredReturn } from 'faas-js-runtime';
  * @param {object} context.headers the HTTP request headers
  * @param {string} context.method the HTTP request method
  * @param {string} context.httpVersion the HTTP protocol version
- * See: https://github.com/knative/func/blob/main/docs/guides/nodejs.md#the-context-object
+ * See: https://github.com/knative/func/blob/main/docs/function-templates/typescript.md#the-context-object
  */
 const handle = async (context: Context, body: string): Promise<StructuredReturn> => {
   // YOUR CODE HERE
