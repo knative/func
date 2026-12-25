@@ -15,6 +15,12 @@ func TestBuild_BuilderPersists(t *testing.T) {
 	testBuilderPersists(NewBuildCmd, t)
 }
 
+// TestBuild_BuilderImagesPreserved ensures that choosing another builder keeps
+// the builder image configured for it, unless one is provided.
+func TestBuild_BuilderImagesPreserved(t *testing.T) {
+	testBuilderImagesPreserved(NewBuildCmd, t)
+}
+
 // TestBuild_ValidateBuilder ensures that the validation function correctly
 // identifies valid and invalid builder short names.
 func TestBuild_BuilderValidated(t *testing.T) {
