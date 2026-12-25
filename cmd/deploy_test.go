@@ -33,10 +33,67 @@ import (
 // a large overlap in tests because building is a subset of the deploy task)
 type commandConstructor func(ClientFactory) *cobra.Command
 
+// TestDeploy_BuilderImagesPreserved ensures that choosing another builder keeps
+// the builder image configured for it, unless one is provided.
+func TestDeploy_BuilderImagesPreserved(t *testing.T) {
+	testBuilderImagesPreserved(NewDeployCmd, t)
+}
+
 // TestDeploy_BuilderPersists ensures that the builder chosen is read from
 // the function by default, and is able to be overridden by flags/env vars.
 func TestDeploy_BuilderPersists(t *testing.T) {
 	testBuilderPersists(NewDeployCmd, t)
+}
+
+func testBuilderImagesPreserved(cmdFn commandConstructor, t *testing.T) {
+	t.Helper()
+	const packImage, s2iImage, newImage = "example.com/team/pack:latest", "example.com/team/s2i:latest", "example.com/team/new:latest"
+
+	tests := []struct {
+		name string
+		args []string
+		env  string
+		s2i  string // expected s2i builder image
+	}{
+		{name: "builder only", args: []string{"--builder=s2i"}, s2i: s2iImage},
+		{name: "builder and image flags", args: []string{"--builder=s2i", "--builder-image=" + newImage}, s2i: newImage},
+		{name: "builder flag and image env", args: []string{"--builder=s2i"}, env: newImage, s2i: newImage},
+		{name: "same image as the previous builder", args: []string{"--builder=s2i", "--builder-image=" + packImage}, s2i: packImage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			f, err := fn.New().Init(fn.Function{Runtime: "node", Root: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Build.Builder = builders.Pack
+			f.Build.BuilderImages = map[string]string{builders.Pack: packImage, builders.S2I: s2iImage}
+			if err = f.Write(); err != nil {
+				t.Fatal(err)
+			}
+			if tt.env != "" {
+				t.Setenv("FUNC_BUILDER_IMAGE", tt.env)
+			}
+
+			viper.Reset()
+			cmd := cmdFn(NewTestClient(fn.WithRegistry(TestRegistry), fn.WithDeployer(mock.NewDeployer())))
+			cmd.SetArgs(tt.args)
+			if err = cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+
+			if f, err = fn.NewFunction(root); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.Build.BuilderImages[builders.S2I]; got != tt.s2i {
+				t.Errorf("expected s2i builder image %q, got %q", tt.s2i, got)
+			}
+			if got := f.Build.BuilderImages[builders.Pack]; got != packImage {
+				t.Errorf("expected pack builder image %q, got %q", packImage, got)
+			}
+		})
+	}
 }
 
 func testBuilderPersists(cmdFn commandConstructor, t *testing.T) {

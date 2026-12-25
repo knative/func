@@ -218,8 +218,8 @@ type buildConfig struct {
 	// Globals (builder, confirm, registry, verbose)
 	config.Global
 
-	// BuilderImage is the image (name or mapping) to use for building.  Usually
-	// set automatically.
+	// BuilderImage is the image (name or mapping) to use for building.  Empty
+	// if not provided, and the function then keeps its current value.
 	BuilderImage string
 
 	// Image name in full, including registry, repo and tag (overrides
@@ -261,6 +261,12 @@ type buildConfig struct {
 
 // newBuildConfig gathers options into a single build request.
 func newBuildConfig() buildConfig {
+	// The flag defaults to the image of the function's current builder, which
+	// is the wrong one when another builder is chosen. Use it only if provided.
+	var builderImage string
+	if viper.IsSet("builder-image") {
+		builderImage = viper.GetString("builder-image")
+	}
 	return buildConfig{
 		Global: config.Global{
 			Builder:          viper.GetString("builder"),
@@ -269,7 +275,7 @@ func newBuildConfig() buildConfig {
 			Verbose:          viper.GetBool("verbose"),
 			RegistryInsecure: viper.GetBool("registry-insecure"),
 		},
-		BuilderImage:     viper.GetString("builder-image"),
+		BuilderImage:     builderImage,
 		BaseImage:        viper.GetString("base-image"),
 		Image:            viper.GetString("image"),
 		Path:             viper.GetString("path"),
