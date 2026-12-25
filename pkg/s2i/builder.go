@@ -191,10 +191,11 @@ func (b *Builder) Build(ctx context.Context, f fn.Function, platforms []fn.Platf
 	}
 
 	// Tell S2I where to find the assemble script written by Scaffolder.
-	// Use forward slashes (not filepath.Join) because this is a file:// URL,
-	// and filepath.Join would use OS-specific separators.
+	// S2I opens Host joined with Path, so a Windows drive has to be in the
+	// place of the host: file://C:/fn rather than file:///C:/fn.
 	if f.HasScaffolding() {
-		cfg.ScriptsURL = "file://" + f.Root + "/" + fn.RunDataDir + "/" + fn.BuildDir + "/bin"
+		dir := filepath.Join(f.Root, fn.RunDataDir, fn.BuildDir, "bin")
+		cfg.ScriptsURL = "file://" + (&url.URL{Path: filepath.ToSlash(dir)}).EscapedPath()
 	}
 
 	// Set image labels
