@@ -1,6 +1,8 @@
 package functions_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -127,5 +129,57 @@ func TestRepository_Inheritance(t *testing.T) {
 	}
 	if diff := cmp.Diff([]string{"templateBuildpack"}, fC.Build.Buildpacks); diff != "" {
 		t.Fatalf("Template-level Buildpack differs (-want, +got): %s", diff)
+	}
+}
+
+// TestRepository_BuilderImagesIsolated ensures that builder images set in the
+// manifest of one runtime or template do not leak into its siblings.
+func TestRepository_BuilderImagesIsolated(t *testing.T) {
+	root := t.TempDir()
+	for file, content := range map[string]string{
+		"manifest.yaml":           "builderImages:\n  pack: example.com/repo\n  s2i: example.com/repo-s2i\n",
+		"go/manifest.yaml":        "builderImages:\n  pack: example.com/go\n",
+		"go/events/manifest.yaml": "builderImages:\n  pack: example.com/go-events\n",
+		"go/http/handle.go":       "package function\n",
+		"node/http/index.js":      "",
+	} {
+		file = filepath.Join(root, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	repo, err := fn.NewRepository("", "file://"+filepath.ToSlash(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		runtime  string
+		template string
+		pack     string
+	}{
+		{"go", "events", "example.com/go-events"},
+		{"go", "http", "example.com/go"},
+		{"node", "http", "example.com/repo"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.runtime+"/"+tt.template, func(t *testing.T) {
+			template, err := repo.Template(tt.runtime, tt.template)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := fn.Function{Root: t.TempDir()}
+			if err = template.Write(t.Context(), &f); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"pack": tt.pack, "s2i": "example.com/repo-s2i"}
+			if diff := cmp.Diff(want, f.Build.BuilderImages); diff != "" {
+				t.Errorf("unexpected builder images (-want, +got): %v", diff)
+			}
+		})
 	}
 }
