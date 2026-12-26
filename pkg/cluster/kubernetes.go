@@ -95,14 +95,11 @@ func installLoadBalancer(ctx context.Context, cfg ClusterConfig, out io.Writer) 
 		return fmt.Errorf("applying metallb: %w", err)
 	}
 
-	err = run(ctx, out, "",
-		cfg.kubectl(), "wait",
-		"--namespace", "metallb-system",
-		"--for=condition=ready", "pod",
-		"--selector=app=metallb",
-		"--timeout=300s")
-	if err != nil {
-		return fmt.Errorf("waiting for metallb: %w", err)
+	if err := waitDeployments(ctx, out, cfg, "metallb-system", "300s"); err != nil {
+		return fmt.Errorf("waiting for metallb controller: %w", err)
+	}
+	if err := waitRollout(ctx, out, cfg, "metallb-system", "daemonset/speaker", "300s"); err != nil {
+		return fmt.Errorf("waiting for metallb speaker: %w", err)
 	}
 
 	ipv4, ipv6, err := getKindNodeIPs(ctx, cfg)

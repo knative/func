@@ -13,7 +13,7 @@ func installEventing(ctx context.Context, cfg ClusterConfig, out io.Writer) erro
 	status(out, "Installing Eventing")
 	fmt.Fprintf(out, "Version: %s\n", eventingVersion)
 
-	baseURL := fmt.Sprintf("https://github.com/knative/eventing/releases/download/knative-%s", eventingVersion)
+	baseURL := fmt.Sprintf("%s/eventing/releases/download/knative-%s", knativeReleaseBaseURL, eventingVersion)
 
 	// CRDs
 	if err := run(ctx, out, "", cfg.kubectl(), "apply", "-f", baseURL+"/eventing-crds.yaml"); err != nil {
@@ -28,21 +28,18 @@ func installEventing(ctx context.Context, cfg ClusterConfig, out io.Writer) erro
 	if err := applyURL(ctx, out, cfg, baseURL+"/eventing-core.yaml"); err != nil {
 		return fmt.Errorf("applying eventing core: %w", err)
 	}
-	if err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "-l", "!job-name",
-		"-n", "knative-eventing", "--timeout=5m"); err != nil {
+	if err := waitDeployments(ctx, out, cfg, "knative-eventing", "10m"); err != nil {
 		return fmt.Errorf("waiting for eventing core: %w", err)
+	}
+	if err := waitRollout(ctx, out, cfg, "knative-eventing", "statefulset/request-reply", "10m"); err != nil {
+		return fmt.Errorf("waiting for eventing request-reply: %w", err)
 	}
 
 	// In-memory channel
 	if err := applyURL(ctx, out, cfg, baseURL+"/in-memory-channel.yaml"); err != nil {
 		return fmt.Errorf("applying in-memory channel: %w", err)
 	}
-	if err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "-l", "!job-name",
-		"-n", "knative-eventing", "--timeout=5m"); err != nil {
+	if err := waitDeployments(ctx, out, cfg, "knative-eventing", "10m"); err != nil {
 		return fmt.Errorf("waiting for in-memory channel: %w", err)
 	}
 
@@ -50,10 +47,7 @@ func installEventing(ctx context.Context, cfg ClusterConfig, out io.Writer) erro
 	if err := applyURL(ctx, out, cfg, baseURL+"/mt-channel-broker.yaml"); err != nil {
 		return fmt.Errorf("applying mt-channel-broker: %w", err)
 	}
-	if err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "-l", "!job-name",
-		"-n", "knative-eventing", "--timeout=5m"); err != nil {
+	if err := waitDeployments(ctx, out, cfg, "knative-eventing", "10m"); err != nil {
 		return fmt.Errorf("waiting for mt-channel-broker: %w", err)
 	}
 

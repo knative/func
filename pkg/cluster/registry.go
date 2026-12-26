@@ -42,7 +42,7 @@ func installRegistry(ctx context.Context, cfg ClusterConfig, out io.Writer) erro
 	if err := run(ctx, out, "",
 		cfg.kubectl(), "wait",
 		"--for=condition=Available", "deployment/registry",
-		"-n", "default", "--timeout=5m"); err != nil {
+		"-n", "default", "--timeout=10m"); err != nil {
 		return fmt.Errorf("waiting for registry deployment: %w", err)
 	}
 
