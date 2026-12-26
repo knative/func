@@ -19,8 +19,9 @@ type KafkaRuntimeEnv struct {
 	// (run.kafka.sasl.user or run.kafka.sasl.password). Its Value may be a
 	// {{ secret:name:key }} or {{ configMap:name:key }} reference: the cluster
 	// deployers turn it into an env var source, while a local run, which cannot
-	// read cluster resources, passes it on verbatim with a warning. Field is
-	// empty for every other variable, whose Value is used as is.
+	// read cluster resources, passes it on verbatim with a warning. A {{ env:NAME }}
+	// reference is resolved from the command's environment for local runs and
+	// deploys. Field is empty for every other variable, whose Value is used as is.
 	Field string
 }
 

@@ -738,6 +738,18 @@ func TestValidateKafka(t *testing.T) {
 			wantErrs: 0,
 		},
 		{
+			name: "valid SASL env references",
+			kafka: &fn.KafkaConfig{
+				Brokers:          "broker:9093",
+				Topic:            "my-topic",
+				ConsumerGroup:    "my-group",
+				SecurityProtocol: "SASL_SSL",
+				SASL:             &fn.KafkaSASL{User: "{{ env:KAFKA_USER }}", Password: "{{ env:KAFKA_PASSWORD }}"},
+			},
+			invoke:   "cloudevent",
+			wantErrs: 0,
+		},
+		{
 			name: "valid SSL config",
 			kafka: &fn.KafkaConfig{
 				Brokers:          "broker:9093",

@@ -86,7 +86,10 @@ func startKafkaRuntime(ctx context.Context, job *Job, timeout time.Duration, com
 	if !kafkaConfigured(k) {
 		return nil
 	}
-	config, warnings := kafkaRuntimeEnv(resolveKafkaTLSPaths(k, job.Function.Root))
+	config, warnings, err := kafkaRuntimeEnv(resolveKafkaTLSPaths(k, job.Function.Root))
+	if err != nil {
+		return err
+	}
 
 	if len(command) == 0 {
 		fmt.Fprintf(os.Stderr, "Warning: run.kafka is configured, but no Kafka runtime is set up for this run, so the function will not receive records from topic %q.\n", k.Topic)
@@ -228,15 +231,24 @@ func newFunctionProbeClient() *http.Client {
 // used as given: an inline value, or a cluster {{ secret:... }} or
 // {{ configMap:... }} reference, which has no local meaning, so the runtime
 // would authenticate with the reference text itself; a warning naming the
-// field is returned for each, to be shown to the user.
-func kafkaRuntimeEnv(k *KafkaConfig) (env, warnings []string) {
+// field is returned for each, to be shown to the user. A {{ env:NAME }} value
+// is resolved from the local environment and errors if NAME is unset.
+func kafkaRuntimeEnv(k *KafkaConfig) (env, warnings []string, err error) {
 	for _, e := range append(KafkaConnectionEnvs(k), KafkaDeliveryEnvs(k)...) {
 		if e.Field != "" && strings.HasPrefix(e.Value, "{{") {
-			warnings = append(warnings, fmt.Sprintf("%s is the cluster reference %s, which func run cannot resolve locally; the Kafka runtime will receive it verbatim and authentication will fail", e.Field, e.Value))
+			if matches := KafkaSASLEnvRefPattern.FindStringSubmatch(e.Value); matches != nil {
+				value, ok := os.LookupEnv(matches[1])
+				if !ok {
+					return nil, nil, fmt.Errorf("%s references local environment variable %q, which is not set", e.Field, matches[1])
+				}
+				e.Value = value
+			} else {
+				warnings = append(warnings, fmt.Sprintf("%s is the cluster reference %s, which func run cannot resolve locally; the Kafka runtime will receive it verbatim and authentication will fail", e.Field, e.Value))
+			}
 		}
 		env = append(env, e.Name+"="+e.Value)
 	}
-	return env, warnings
+	return env, warnings, nil
 }
 
 // resolveKafkaTLSPaths returns k with its relative TLS file paths joined to the
