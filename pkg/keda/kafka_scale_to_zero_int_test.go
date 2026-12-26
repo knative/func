@@ -101,35 +101,36 @@ func TestInt_KafkaScaleToZero(t *testing.T) {
 		}
 	})
 
-	waitForReplicas(t, ctx, cliSet, ns, name, 0)
+	waitForZeroReplicas(t, ctx, cliSet, ns, name)
 
 	broker.Produce(t, ctx, "wake-up")
 
-	waitForReplicas(t, ctx, cliSet, ns, name, 1)
 	// The sidecar commits the offset only once the function has accepted the
-	// record.
+	// record, so the lag drops to zero only if the function woke up. Its
+	// replicas are not checked: with the record consumed, KEDA may scale it back
+	// to zero before it is seen as ready.
 	waitForZeroLag(t, ctx, broker, group)
 }
 
-// waitForReplicas waits until the deployment has exactly want replicas, all of
-// them ready.
-func waitForReplicas(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset, ns, name string, want int32) {
+// waitForZeroReplicas waits until the deployment is scaled to zero and none of
+// its replicas are left.
+func waitForZeroReplicas(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset, ns, name string) {
 	t.Helper()
-	var spec, current, ready int32
+	var spec, current int32
 	err := wait.PollUntilContextTimeout(ctx, time.Second, time.Minute*3, true, func(ctx context.Context) (bool, error) {
 		d, err := cliSet.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
 			t.Logf("get deployment error, retrying. %v", err)
 			return false, nil
 		}
+		// An unset spec.replicas means one replica.
+		spec, current = 1, d.Status.Replicas
 		if d.Spec.Replicas != nil {
 			spec = *d.Spec.Replicas
 		}
-		current, ready = d.Status.Replicas, d.Status.ReadyReplicas
-		return spec == want && current == want && ready == want, nil
+		return spec == 0 && current == 0, nil
 	})
 	if err != nil {
-		t.Fatalf("deployment %s did not reach %d replicas: %v (spec %d, current %d, ready %d)",
-			name, want, err, spec, current, ready)
+		t.Fatalf("deployment %s did not scale to zero: %v (spec %d, current %d)", name, err, spec, current)
 	}
 }
