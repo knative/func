@@ -12,10 +12,55 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 
 	fn "knative.dev/func/pkg/functions"
 )
+
+// TestPythonBuilder_Base ensures the python base image is not pulled from
+// docker.io, neither the default nor the one matching the local python
+// version, and that a custom base image is used as given. See issue #2720.
+func TestPythonBuilder_Base(t *testing.T) {
+	assertNotDockerHub := func(t *testing.T, image string) {
+		t.Helper()
+		ref, err := name.ParseReference(image)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ref.Context().RegistryStr() == name.DefaultRegistry {
+			t.Errorf("base image %q is pulled from docker.io", image)
+		}
+	}
+
+	t.Run("custom", func(t *testing.T) {
+		if got := (pythonBuilder{}).Base("example.com/python:3"); got != "example.com/python:3" {
+			t.Errorf("Base() = %q, want the custom base image", got)
+		}
+	})
+
+	t.Run("default", func(t *testing.T) {
+		assertNotDockerHub(t, defaultPythonBase)
+	})
+
+	t.Run("local python version", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the fake python interpreter is a shell script")
+		}
+		dir := t.TempDir()
+		script := "#!/bin/sh\necho 'Python 3.11.4'\n"
+		if err := os.WriteFile(filepath.Join(dir, "python"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+
+		got := pythonBuilder{}.Base("")
+		if want := pythonBaseRepo + ":3.11-slim"; got != want {
+			t.Errorf("Base() = %q, want %q", got, want)
+		}
+		assertNotDockerHub(t, got)
+	})
+}
 
 // TestPythonBuilder_ConfigurePOSIXPaths ensures the image Cmd and PYTHONPATH
 // reference the in-image service directory with POSIX separators. They are

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/tektoncd/pipeline/pkg/apis/config"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -153,6 +154,28 @@ func assertTaskImages(t *testing.T) {
 				t.Errorf("step images = %v, want %v", images, tt.images)
 			}
 		})
+	}
+}
+
+// TestDefaultImagesNotDockerHub ensures that no default image of the tasks
+// is pulled from docker.io. See issue #2720.
+func TestDefaultImagesNotDockerHub(t *testing.T) {
+	images := map[string]string{
+		"DeployerImage": DeployerImage,
+		"ScaffoldImage": ScaffoldImage,
+		"S2IImage":      S2IImage,
+		"GitInitImage":  GitInitImage,
+		"BashImage":     BashImage,
+		"BuildahImage":  BuildahImage,
+	}
+	for v, image := range images {
+		ref, err := name.ParseReference(image)
+		if err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		if ref.Context().RegistryStr() == name.DefaultRegistry {
+			t.Errorf("%s %q is pulled from docker.io", v, image)
+		}
 	}
 }
 
