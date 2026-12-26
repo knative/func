@@ -1451,13 +1451,14 @@ func ensureRunDataDir(root string) error {
 	if !os.IsNotExist(err) { // if no error opening it
 		s := bufio.NewScanner(roFile) // create a scanner
 		for s.Scan() {                // scan each line
-			if strings.HasPrefix(s.Text(), "# /"+RunDataDir) { // if it was commented
+			line := strings.TrimSuffix(strings.TrimRight(s.Text(), " "), "/")
+			if line == "# /"+RunDataDir { // if it was commented
 				return nil // user wants it
 			}
-			if strings.HasPrefix(s.Text(), "#/"+RunDataDir) {
+			if line == "#/"+RunDataDir {
 				return nil // user wants it
 			}
-			if strings.HasPrefix(s.Text(), "/"+RunDataDir) { // if it is there
+			if line == "/"+RunDataDir { // if it is there
 				return nil // we're done
 			}
 		}
