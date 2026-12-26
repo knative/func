@@ -35,8 +35,8 @@ func TestLogs_CommandStructure(t *testing.T) {
 		t.Fatal("logs command not found")
 	}
 
-	if logsCmd.Use != "logs" {
-		t.Errorf("expected Use to be 'logs', got '%s'", logsCmd.Use)
+	if logsCmd.Use != "logs [name]" {
+		t.Errorf("expected Use to be 'logs [name]', got '%s'", logsCmd.Use)
 	}
 
 	// Check that required flags exist
@@ -563,6 +563,66 @@ func TestLogs_Namespace(t *testing.T) {
 	}
 	if opts.Namespace != "other" {
 		t.Errorf("expected the logs of pods in other, got those in %q", opts.Namespace)
+	}
+}
+
+// TestLogs_NameArgument ensures a function named by an argument is chosen over
+// both the function in the current directory and $FUNC_NAME.
+func TestLogs_NameArgument(t *testing.T) {
+	_ = initFunction(t, FromTempDirectory(t))
+	t.Setenv("FUNC_NAME", "fromenv")
+
+	var name, namespace string
+	var opts k8s.PodLogsOptions
+	cmd := newTestLogsCmd(recordingDescriber(deployers.Knative, &name, &namespace), func(_ context.Context, o k8s.PodLogsOptions, _ io.Writer) error {
+		opts = o
+		return nil
+	}, &bytes.Buffer{}, &bytes.Buffer{})
+	cmd.SetArgs([]string{"other", "--namespace", "ns"})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if name != "other" || namespace != "ns" {
+		t.Errorf("expected other to be looked for in ns, got %q in %q", name, namespace)
+	}
+	if want := "serving.knative.dev/service=other"; opts.LabelSelector != want {
+		t.Errorf("expected selector %q, got %q", want, opts.LabelSelector)
+	}
+}
+
+// TestLogs_InvalidNameArgument ensures arguments which do not name exactly one
+// function are refused, rather than falling back to the function in the
+// current directory.
+func TestLogs_InvalidNameArgument(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{"two names", []string{"one", "two"}, "accepts at most 1 arg(s)"},
+		{"argument and --name", []string{"one", "--name", "two"}, "both as an argument and with --name"},
+		{"argument and --path", []string{"one", "--path", "."}, ErrNameAndPathConflict.Error()},
+		{"empty", []string{""}, "Function name ''"},
+		{"invalid", []string{"Not_Valid"}, "Function name 'Not_Valid'"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_ = initFunction(t, FromTempDirectory(t))
+
+			describer := mock.NewDescriber()
+			cmd := newTestLogsCmd(describer, func(_ context.Context, _ k8s.PodLogsOptions, _ io.Writer) error {
+				return nil
+			}, &bytes.Buffer{}, &bytes.Buffer{})
+			cmd.SetArgs(tt.args)
+
+			if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("expected error containing %q, got %v", tt.wantErr, err)
+			}
+			if describer.DescribeInvoked {
+				t.Error("expected the cluster not to be asked")
+			}
+		})
 	}
 }
 
