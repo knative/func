@@ -1,16 +1,27 @@
 package buildpacks
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	pack "github.com/buildpacks/pack/pkg/client"
+	"github.com/buildpacks/pack/pkg/logging"
 	"knative.dev/func/pkg/builders"
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/scaffolding"
@@ -424,4 +435,319 @@ type mockImpl struct {
 
 func (i mockImpl) Build(ctx context.Context, opts pack.BuildOptions) error {
 	return i.BuildFn(ctx, opts)
+}
+
+// writeCAFile writes a PEM bundle of n self-signed CA certificates to path.
+func writeCAFile(t *testing.T, path string, n int) {
+	t.Helper()
+	var buf bytes.Buffer
+	for i := 0; i < n; i++ {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber:          big.NewInt(int64(i + 1)),
+			Subject:               pkix.Name{CommonName: fmt.Sprintf("test-ca-%d", i)},
+			NotBefore:             time.Now(),
+			NotAfter:              time.Now().Add(time.Hour),
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = pem.Encode(&buf, &pem.Block{Type: "CERTIFICATE", Bytes: der}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// caBindingDir returns the host directory mounted at dest in opts. The mount
+// must be read-only and relabeled for SELinux ("ro,z"), so that Podman on
+// Fedora/RHEL can read it.
+func caBindingDir(t *testing.T, opts pack.BuildOptions, dest string) string {
+	t.Helper()
+	suffix := ":" + dest + ":" + caBindingMountMode
+	for _, v := range opts.ContainerConfig.Volumes {
+		if strings.HasSuffix(v, suffix) {
+			return strings.TrimSuffix(v, suffix)
+		}
+	}
+	t.Fatalf("no volume mounted at %q in %v", dest, opts.ContainerConfig.Volumes)
+	return ""
+}
+
+// TestBuild_CAFile ensures a CA file is provided to the build as a Paketo
+// ca-certificates binding at the default binding root, one certificate per
+// file, and that the binding directory is removed after the build.
+func TestBuild_CAFile(t *testing.T) {
+	root := t.TempDir()
+	writeCAFile(t, filepath.Join(root, "bundle.pem"), 3)
+
+	var (
+		i       = &mockImpl{}
+		b       = NewBuilder(WithImpl(i))
+		f       = fn.Function{Runtime: "node", Root: root, Local: fn.Local{BuildCAFile: "bundle.pem"}}
+		bindDir string
+	)
+	i.BuildFn = func(ctx context.Context, opts pack.BuildOptions) error {
+		if got := opts.Env["SERVICE_BINDING_ROOT"]; got != "/platform/bindings" {
+			t.Errorf("expected SERVICE_BINDING_ROOT /platform/bindings, got %q", got)
+		}
+		bindDir = caBindingDir(t, opts, "/platform/bindings/func-build-ca")
+
+		typ, err := os.ReadFile(filepath.Join(bindDir, "type"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(typ) != "ca-certificates" {
+			t.Errorf("expected binding type ca-certificates, got %q", typ)
+		}
+		entries, err := os.ReadDir(bindDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 4 { // type + 3 certificates
+			t.Fatalf("expected 4 files in binding, got %v", entries)
+		}
+		for n := 0; n < 3; n++ {
+			data, err := os.ReadFile(filepath.Join(bindDir, fmt.Sprintf("ca-%d.pem", n)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			block, rest := pem.Decode(data)
+			if block == nil || block.Type != "CERTIFICATE" || len(bytes.TrimSpace(rest)) != 0 {
+				t.Fatalf("ca-%d.pem must hold exactly one certificate", n)
+			}
+			c, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := fmt.Sprintf("test-ca-%d", n); c.Subject.CommonName != want {
+				t.Errorf("ca-%d.pem: expected %q, got %q", n, want, c.Subject.CommonName)
+			}
+		}
+		logCAAdded(b, 3)
+		return nil
+	}
+	if err := b.Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(bindDir); !os.IsNotExist(err) {
+		t.Fatalf("expected binding dir %q to be removed after build, got %v", bindDir, err)
+	}
+}
+
+// TestBuild_CAFileBindingRoot ensures a user-defined SERVICE_BINDING_ROOT is
+// respected, the user's own mounts are kept and f.Build.Mounts is unchanged.
+// It also uses an absolute CA file path outside of the function directory.
+func TestBuild_CAFileBindingRoot(t *testing.T) {
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	writeCAFile(t, caFile, 1)
+
+	var (
+		name   = "SERVICE_BINDING_ROOT"
+		value  = "/bindings"
+		mounts = []fn.MountSpec{{Source: "/tmp/git-creds", Destination: "/bindings/git-binding"}}
+		f      = fn.Function{
+			Runtime: "node",
+			Root:    t.TempDir(),
+			Local:   fn.Local{BuildCAFile: caFile},
+			Build: fn.BuildSpec{
+				BuildEnvs: []fn.Env{{Name: &name, Value: &value}},
+				Mounts:    slices.Clone(mounts),
+			},
+		}
+		i = &mockImpl{}
+		b = NewBuilder(WithImpl(i))
+	)
+	i.BuildFn = func(ctx context.Context, opts pack.BuildOptions) error {
+		if got := opts.Env["SERVICE_BINDING_ROOT"]; got != "/bindings" {
+			t.Errorf("expected SERVICE_BINDING_ROOT /bindings, got %q", got)
+		}
+		if !slices.Contains(opts.ContainerConfig.Volumes, "/tmp/git-creds:/bindings/git-binding") {
+			t.Errorf("user mount missing from %v", opts.ContainerConfig.Volumes)
+		}
+		dir := caBindingDir(t, opts, "/bindings/func-build-ca")
+		if _, err := os.Stat(filepath.Join(dir, "ca-0.pem")); err != nil {
+			t.Error(err)
+		}
+		logCAAdded(b, 1)
+		return nil
+	}
+	if err := b.Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(f.Build.Mounts, mounts) {
+		t.Fatalf("f.Build.Mounts was modified: %v", f.Build.Mounts)
+	}
+}
+
+// TestBuild_CAFileErrors ensures an unusable CA file fails the build before
+// the pack build is started.
+func TestBuild_CAFileErrors(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "empty.pem"), []byte("not a certificate\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	bad := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("garbage")})
+	if err := os.WriteFile(filepath.Join(root, "bad.pem"), bad, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ name, file string }{
+		{"missing", "missing.pem"},
+		{"no certificates", "empty.pem"},
+		{"invalid certificate", "bad.pem"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			i := &mockImpl{BuildFn: func(context.Context, pack.BuildOptions) error {
+				t.Fatal("pack build must not run with an unusable CA file")
+				return nil
+			}}
+			f := fn.Function{Runtime: "node", Root: root, Local: fn.Local{BuildCAFile: tt.file}}
+			err := NewBuilder(WithImpl(i)).Build(t.Context(), f, nil)
+			if err == nil || !strings.Contains(err.Error(), tt.file) {
+				t.Fatalf("expected an error naming %q, got %v", tt.file, err)
+			}
+		})
+	}
+}
+
+// logCAAdded writes the line the Paketo CA Certificates buildpack logs once it
+// has added n certificates to the truststore, as pack forwards it to the
+// builder's logger from the build phase.
+func logCAAdded(b *Builder, n int) {
+	w := logging.GetWriterForLevel(b.logger, logging.InfoLevel)
+	fmt.Fprintf(w, "[builder]   Added %d additional CA certificate(s) to system truststore\n", n)
+}
+
+// TestBuild_CAFileNotApplied ensures a build with a CA file fails unless the
+// build reports its certificates as added to the truststore, as the build
+// would otherwise succeed with the CA silently untrusted.
+func TestBuild_CAFileNotApplied(t *testing.T) {
+	root := t.TempDir()
+	writeCAFile(t, filepath.Join(root, "bundle.pem"), 2)
+
+	for _, tt := range []struct {
+		name    string
+		verbose bool
+		log     func(b *Builder)
+		wantErr bool
+	}{
+		{name: "not reported", log: func(*Builder) {}, wantErr: true},
+		{name: "fewer reported", log: func(b *Builder) { logCAAdded(b, 1) }, wantErr: true},
+		{name: "all reported", log: func(b *Builder) { logCAAdded(b, 2) }},
+		{name: "all reported verbose", verbose: true, log: func(b *Builder) { logCAAdded(b, 2) }},
+		{name: "not reported verbose", verbose: true, log: func(*Builder) {}, wantErr: true},
+		{name: "more reported", log: func(b *Builder) { logCAAdded(b, 3) }},
+		{name: "reported to stderr", log: func(b *Builder) {
+			w := logging.GetWriterForLevel(b.logger, logging.ErrorLevel)
+			fmt.Fprintln(w, "Added 2 additional CA certificate(s) to system truststore")
+		}},
+		{name: "line written in parts", log: func(b *Builder) {
+			w := logging.GetWriterForLevel(b.logger, logging.InfoLevel)
+			fmt.Fprint(w, "[builder]   Added 2 additional CA cert")
+			fmt.Fprint(w, "ificate(s) to system truststore\n")
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var (
+				i = &mockImpl{}
+				b = NewBuilder(WithImpl(i), WithVerbose(tt.verbose))
+				f = fn.Function{Runtime: "node", Root: root, Local: fn.Local{BuildCAFile: "bundle.pem"}}
+			)
+			i.BuildFn = func(context.Context, pack.BuildOptions) error {
+				tt.log(b)
+				return nil
+			}
+			err := b.Build(t.Context(), f, nil)
+			if tt.wantErr && !errors.Is(err, ErrBuildCANotApplied) {
+				t.Fatalf("expected ErrBuildCANotApplied, got %v", err)
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+// TestBuild_CAFileNotAppliedBuildError ensures a failed build returns its own
+// error rather than ErrBuildCANotApplied.
+func TestBuild_CAFileNotAppliedBuildError(t *testing.T) {
+	root := t.TempDir()
+	writeCAFile(t, filepath.Join(root, "bundle.pem"), 1)
+
+	buildErr := errors.New("build failed")
+	i := &mockImpl{BuildFn: func(context.Context, pack.BuildOptions) error { return buildErr }}
+	f := fn.Function{Runtime: "node", Root: root, Local: fn.Local{BuildCAFile: "bundle.pem"}}
+	err := NewBuilder(WithImpl(i)).Build(t.Context(), f, nil)
+	if !errors.Is(err, buildErr) || errors.Is(err, ErrBuildCANotApplied) {
+		t.Fatalf("expected the build error only, got %v", err)
+	}
+}
+
+// TestBuild_CAFileNotAppliedReuse ensures certificates reported by an earlier
+// build of the same builder do not count for a later one.
+func TestBuild_CAFileNotAppliedReuse(t *testing.T) {
+	root := t.TempDir()
+	writeCAFile(t, filepath.Join(root, "bundle.pem"), 1)
+
+	var (
+		i      = &mockImpl{}
+		b      = NewBuilder(WithImpl(i))
+		f      = fn.Function{Runtime: "node", Root: root, Local: fn.Local{BuildCAFile: "bundle.pem"}}
+		report = true
+	)
+	i.BuildFn = func(context.Context, pack.BuildOptions) error {
+		if report {
+			logCAAdded(b, 1)
+		}
+		return nil
+	}
+	if err := b.Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+	report = false
+	if err := b.Build(t.Context(), f, nil); !errors.Is(err, ErrBuildCANotApplied) {
+		t.Fatalf("expected ErrBuildCANotApplied on the second build, got %v", err)
+	}
+}
+
+// TestBuild_NoCAFileNotChecked ensures builds without a CA file do not look
+// for added certificates.
+func TestBuild_NoCAFileNotChecked(t *testing.T) {
+	i := &mockImpl{BuildFn: func(context.Context, pack.BuildOptions) error { return nil }}
+	f := fn.Function{Runtime: "node", Root: t.TempDir()}
+	if err := NewBuilder(WithImpl(i)).Build(t.Context(), f, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCACertsWatcher ensures the added certificates are summed across lines,
+// including a line written in several parts and an unterminated last line.
+func TestCACertsWatcher(t *testing.T) {
+	var w caCertsWatcher
+	for _, s := range []string{
+		"===> BUILDING\n",
+		"[builder] Paketo Buildpack for CA Certificates 3.10.4\n[builder]   Added 2 additional CA cert",
+		"ificate(s) to system truststore\n",
+		"[builder]   Added 1 additional CA certificate(s) to system truststore",
+	} {
+		if _, err := w.Write([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := w.added(); got != 3 {
+		t.Fatalf("expected 3 added certificates, got %d", got)
+	}
+	w.reset()
+	if got := w.added(); got != 0 {
+		t.Fatalf("expected 0 added certificates after reset, got %d", got)
+	}
 }
