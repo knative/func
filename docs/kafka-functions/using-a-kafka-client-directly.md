@@ -33,10 +33,11 @@ Going direct means the function is a normal function with a Kafka library embedd
   retries, and offset commits.
 - **Delivery semantics** — there is no managed at-least-once wrapper; your code
   decides when a record is "done."
-- **Scaling** — the managed path offers a `kafka` consumer-lag trigger, but even
-  there you declare it explicitly under `scale.keda.triggers` with the `keda`
-  deployer (it is never inferred from `run.kafka`). Going direct, you configure KEDA
-  (or another autoscaler) yourself, or run a fixed replica count.
+- **Scaling** — the managed path offers a `kafka` consumer-lag trigger under
+  `scale.keda.triggers`, which `func deploy` also adds when it picks the `keda`
+  deployer for a `run.kafka` function. Going direct there is no `run.kafka`, so
+  nothing is set up for you: you configure KEDA (or another autoscaler) yourself,
+  or run a fixed replica count.
 - **Credentials** — you supply broker addresses and TLS/SASL config to your client
   through environment variables, mounted Secrets, etc.
 - **Language specificity** — you now depend on a Kafka client for your function's
