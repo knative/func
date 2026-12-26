@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,8 @@ func TestInvoke(t *testing.T) {
 	// Test that the invoke command invokes
 	cmd := NewInvokeCmd(NewClient)
 	cmd.SetArgs([]string{})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
 
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
@@ -78,6 +81,10 @@ func TestInvoke(t *testing.T) {
 
 	if atomic.LoadInt32(&invoked) != 1 {
 		t.Fatal("function was not invoked")
+	}
+	// The response is printed on its own line, though it has no linebreak.
+	if out.String() != "invoked\n" {
+		t.Fatalf("expected output %q, got %q", "invoked\n", out.String())
 	}
 }
 
