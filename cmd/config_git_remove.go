@@ -77,6 +77,7 @@ func newConfigGitRemoveConfig(_ *cobra.Command) (c configGitRemoveConfig) {
 	}
 
 	c = configGitRemoveConfig{
+		Path:    viper.GetString("path"),
 		flagSet: flagSet,
 
 		metadata: pipelines.PacMetadata{
