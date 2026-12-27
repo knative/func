@@ -647,12 +647,8 @@ func findNewestPipelineRunWithRetry(ctx context.Context, f fn.Function, namespac
 
 		for _, pr := range prs.Items {
 			currentPipelineRun := pr
-			if len(prs.Items) < 1 || currentPipelineRun.Status.StartTime == nil {
-				// Restart if StartTime is nil
-				break
-			}
-
-			if newestPipelineRun == nil || currentPipelineRun.Status.StartTime.After(newestPipelineRun.Status.StartTime.Time) {
+			// Compare creation, not start: the run just created may not have started yet.
+			if newestPipelineRun == nil || currentPipelineRun.CreationTimestamp.After(newestPipelineRun.CreationTimestamp.Time) {
 				newestPipelineRun = &currentPipelineRun
 			}
 		}

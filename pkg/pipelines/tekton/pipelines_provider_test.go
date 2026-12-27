@@ -3,20 +3,27 @@ package tekton
 import (
 	"archive/tar"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	pipelineClient "github.com/tektoncd/pipeline/pkg/client/clientset/versioned/typed/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/rest"
 
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
@@ -431,5 +438,58 @@ func TestSourcesAsTarStream_InjectsEffectiveConfig(t *testing.T) {
 	}
 	if string(disk) != diskYaml {
 		t.Errorf("on-disk func.yaml was mutated by the upload:\n%s", disk)
+	}
+}
+
+// TestFindNewestPipelineRunWithRetry_NotStarted ensures the most recently
+// created run is found wherever a run without a StartTime is in the list. Names
+// are generated, so the API may return the runs in any order.
+func TestFindNewestPipelineRunWithRetry_NotStarted(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	run := func(name string, age time.Duration, started bool) v1.PipelineRun {
+		created := metav1.NewTime(base.Add(-age))
+		pr := v1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: created}}
+		if started {
+			pr.Status.StartTime = &created
+		}
+		return pr
+	}
+	oldest := run("oldest", 2*time.Hour, true)
+	stuck := run("stuck", time.Hour, false)
+	started := run("newest", 0, true)
+	pending := run("newest", 0, false)
+
+	tests := []struct {
+		name string
+		runs []v1.PipelineRun
+	}{
+		{name: "older run not started, listed first", runs: []v1.PipelineRun{stuck, oldest, started}},
+		{name: "older run not started, listed between", runs: []v1.PipelineRun{oldest, stuck, started}},
+		{name: "newest run not started, listed first", runs: []v1.PipelineRun{pending, oldest}},
+		{name: "newest run not started, listed last", runs: []v1.PipelineRun{oldest, pending}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(v1.PipelineRunList{
+					TypeMeta: metav1.TypeMeta{APIVersion: "tekton.dev/v1", Kind: "PipelineRunList"},
+					Items:    tt.runs,
+				})
+			}))
+			t.Cleanup(srv.Close)
+			client, err := pipelineClient.NewForConfig(&rest.Config{Host: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := findNewestPipelineRunWithRetry(t.Context(), fn.Function{Name: "my-func"}, "test-ns", client)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got.Name != "newest" {
+				t.Errorf("pipeline run: got %q, want %q", got.Name, "newest")
+			}
+		})
 	}
 }
