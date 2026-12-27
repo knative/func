@@ -144,6 +144,8 @@ func deploy(ctx context.Context) error {
 		return fmt.Errorf("cannot load function: %w", err)
 	}
 
+	f = applyDeployOverrides(f)
+
 	var digestPart string
 	if d, err := os.ReadFile(imageDigestFileName); err == nil {
 		digestPart = "@" + string(d)

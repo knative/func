@@ -15,6 +15,18 @@ spec:
 
     S2I produces images by injecting source code into a base S2I container image and letting the container prepare that source code for execution. The base S2I container images contains the language runtime and build tools needed for building and running the source code.
   params:
+    - name: APPLY_DEPLOY_OVERRIDES
+      type: string
+      default: "false"
+    - name: DEPLOYER
+      type: string
+      default: ""
+    - name: SERVICE_ACCOUNT_NAME
+      type: string
+      default: ""
+    - name: IMAGE_PULL_SECRET
+      type: string
+      default: ""
     - name: GIT_REPOSITORY
       description: ""
     - name: GIT_REVISION
@@ -126,6 +138,15 @@ spec:
         capabilities:
           add: ["SETFCAP"]
     - name: func-deploy
+      env:
+        - name: FUNC_APPLY_DEPLOY_OVERRIDES
+          value: $(params.APPLY_DEPLOY_OVERRIDES)
+        - name: FUNC_DEPLOYER
+          value: $(params.DEPLOYER)
+        - name: FUNC_SERVICE_ACCOUNT_NAME
+          value: $(params.SERVICE_ACCOUNT_NAME)
+        - name: FUNC_IMAGE_PULL_SECRET
+          value: $(params.IMAGE_PULL_SECRET)
       image: '{{.DeployerImage}}'
       workingDir: $(workspaces.source.path)
       command: ["deploy", $(params.PATH_CONTEXT), "$(params.IMAGE)"]
