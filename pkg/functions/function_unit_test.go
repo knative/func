@@ -449,3 +449,61 @@ func Test_WarnIfLegacyS2IScaffolding(t *testing.T) {
 		})
 	}
 }
+
+func TestNewFunction_TypeErrors(t *testing.T) {
+	tests := []struct {
+		name    string
+		yaml    string
+		wantErr string
+	}{
+		{
+			name:    "current spec version",
+			yaml:    "specVersion: 0.40.0\nrun:\n  envs:\n    REGION: west\n",
+			wantErr: "into functions.Envs",
+		},
+		{
+			name:    "previous spec version",
+			yaml:    "specVersion: 0.36.0\nrun:\n  envs:\n    REGION: west\n",
+			wantErr: "into functions.Envs",
+		},
+		{
+			name:    "string build in a current spec version",
+			yaml:    "specVersion: 0.40.0\nbuild: local\n",
+			wantErr: "into functions.BuildSpec",
+		},
+		{
+			name:    "legacy string build along with a type error",
+			yaml:    "version: 0.0.0\nbuild: local\ndeploy:\n  labels:\n    team: blue\n",
+			wantErr: "into []functions.Label",
+		},
+		{
+			name: "legacy string build without spec version",
+			yaml: "version: 0.0.0\nbuild: local\n",
+		},
+		{
+			name: "legacy string build with spec version",
+			yaml: "specVersion: 0.25.0\nbuild: git\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			content := "name: testfn\nruntime: go\ncreated: 2026-01-01T00:00:00Z\n" + tt.yaml
+			if err := os.WriteFile(filepath.Join(root, fn.FunctionFile), []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := fn.NewFunction(root)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("expected error containing %q, got %v", tt.wantErr, err)
+			}
+		})
+	}
+}
