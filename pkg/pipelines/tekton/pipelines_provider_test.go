@@ -115,13 +115,13 @@ func TestSourcesAsTarStream_RootedLinkTarget(t *testing.T) {
 	}
 }
 
-// TestSourcesAsTarStream_ExcludesFuncDir ensures the local runtime directory
-// (.func) is never uploaded to the cluster — most importantly the credential
+// TestSourcesAsTarStream_DefaultExclusions ensures .env and .func are
+// never uploaded to the cluster — most importantly the credential
 // file .func/local.yaml — even when the function has NO .gitignore. The
 // exclusion must come from the authoritative DefaultIgnored policy, not from a
 // .gitignore happening to list it. Scaffolding under .func/build is regenerated
 // on-cluster by the func-scaffold step, so it is not needed in the upload.
-func TestSourcesAsTarStream_ExcludesFuncDir(t *testing.T) {
+func TestSourcesAsTarStream_DefaultExclusions(t *testing.T) {
 	root := t.TempDir()
 	// deliberately NO .gitignore is written
 	mustWrite := func(rel, content string) {
@@ -134,6 +134,7 @@ func TestSourcesAsTarStream_ExcludesFuncDir(t *testing.T) {
 		}
 	}
 	mustWrite("app.js", "module.exports = () => {}\n") // a normal source file
+	mustWrite(".env", "LOCAL_ONLY=true\n")
 	mustWrite(".func/local.yaml", "auth:\n- cluster-url: https://secret\n  user:\n    token: SECRET\n")
 	mustWrite(".func/build/service/main.py", "# scaffolding\n")
 	mustWrite(".func/built-image", "example.com/img@sha256:deadbeef\n")
@@ -151,8 +152,8 @@ func TestSourcesAsTarStream_ExcludesFuncDir(t *testing.T) {
 			}
 			t.Fatal(err)
 		}
-		if strings.HasPrefix(hdr.Name, "source/.func") {
-			t.Errorf(".func entry leaked into the upload stream: %q", hdr.Name)
+		if hdr.Name == "source/.env" || strings.HasPrefix(hdr.Name, "source/.func") {
+			t.Errorf("unexpected entry in the upload stream: %q", hdr.Name)
 		}
 		if hdr.Name == "source/app.js" {
 			appFound = true

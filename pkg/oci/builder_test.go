@@ -661,6 +661,10 @@ func tarballContents(t *testing.T, path string) map[string]bool {
 func Test_newDataTarball_funcIgnorePatterns(t *testing.T) {
 	root := t.TempDir()
 
+	// Excluded by default, without a user pattern.
+	if err := os.WriteFile(filepath.Join(root, ".env"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
 	// basename pattern
 	if err := os.WriteFile(filepath.Join(root, "notes.txt"), []byte("notes"), 0644); err != nil {
 		t.Fatal(err)
@@ -718,6 +722,7 @@ func Test_newDataTarball_funcIgnorePatterns(t *testing.T) {
 
 	// Should be excluded
 	for _, excluded := range []string{
+		"/func/.env",
 		"/func/notes.txt",
 		"/func/cache.tmp",
 		"/func/subdir/build.tmp",

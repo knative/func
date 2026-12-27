@@ -3,6 +3,7 @@ package functions
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path"
@@ -406,6 +407,8 @@ func loadRuntimeConfig(fs filesystem.Filesystem, repoCfg repoConfig, runtime str
 		return // errors other than "Not found" are legitimate
 	}
 	defer file.Close()
+	// Decoding adds to an existing map, so use a copy to not alter the parent's
+	runtimeCfg.BuilderImages = maps.Clone(runtimeCfg.BuilderImages)
 	err = yaml.NewDecoder(file).Decode(&runtimeCfg)
 	return
 }
@@ -427,6 +430,8 @@ func loadTemplateConfig(fs filesystem.Filesystem, repoCfg repoConfig, runtimeCfg
 		return
 	}
 	defer file.Close()
+	// Decoding adds to an existing map, so use a copy to not alter the parent's
+	tplCfg.BuilderImages = maps.Clone(tplCfg.BuilderImages)
 	err = yaml.NewDecoder(file).Decode(&tplCfg)
 	return
 }

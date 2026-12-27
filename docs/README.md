@@ -28,6 +28,12 @@ Functions can be deployed on the following platforms:
 [CLI Command Reference](reference/func.md)
 [The func-utils Image](func-utils-image.md)
 
+## Keeping secrets out of builds
+
+Function builds exclude `.env` by default. Keep other files containing secrets
+outside the function directory or list them in `.funcignore`. If your function
+relied on a bundled `.env`, supply those values at runtime using a Kubernetes Secret.
+
 ## Contributing
 
 We are always looking for contributions to the project from the Function Developer community. For more information on how to participate, see the [Contributing Guide](../CONTRIBUTING.md)

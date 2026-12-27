@@ -178,7 +178,7 @@ func waitForFunctionHTTP(ctx context.Context, job *Job, timeout time.Duration) e
 	// The first attempt is made however little of the timeout is left, so a
 	// function that is up is never reported as not answering.
 	reqCtx := ctx
-	notReady := false // the last attempt got a 503
+	notReady := false // the function answered 503
 	for {
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, uri, nil)
 		if err != nil {
@@ -190,8 +190,8 @@ func waitForFunctionHTTP(ctx context.Context, job *Job, timeout time.Duration) e
 			if resp.StatusCode != http.StatusServiceUnavailable {
 				return nil
 			}
+			notReady = true
 		}
-		notReady = err == nil
 		reqCtx = deadlineCtx
 		select {
 		case err := <-job.Errors:
@@ -201,7 +201,7 @@ func waitForFunctionHTTP(ctx context.Context, job *Job, timeout time.Duration) e
 				return ErrContextCanceled
 			}
 			if notReady {
-				return fmt.Errorf("the function reported not ready (503) at %v until the start timeout ended, so the Kafka runtime was not started", uri)
+				return fmt.Errorf("the function answered 503 (not ready) at %v and did not become ready within the start timeout, so the Kafka runtime was not started", uri)
 			}
 			return fmt.Errorf("the function did not answer at %v within the start timeout, so the Kafka runtime was not started", uri)
 		case <-time.After(kafkaRuntimeReadyInterval):

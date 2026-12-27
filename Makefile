@@ -184,8 +184,14 @@ check-eof: ## Check files end with newlines
 			fi; \
 		done | grep . && exit 1 || true
 
+# v2.15.0 is the linter knative/actions installs. go install verifies the
+# module with the checksum database and builds the binary with the toolchain
+# in use, so a newer Go does not meet a binary built with the previous one.
+# The upstream install script rejects this release: its checksum file lists an
+# .sbom.json line, and the script compares the archive against that hash.
 $(BIN_GOLANGCI_LINT):
-	curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b ./bin v2.11.4
+	@echo "Installing golangci-lint..."
+	@GOBIN=$(PWD)/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
 
 $(BIN_MISSPELL):
 	@echo "Installing misspell..."
@@ -372,6 +378,15 @@ test-e2e-podman: func-instrumented-bin ## Run E2E Podman-specific tests
 test-e2e-matrix: func-instrumented-bin ## Basic E2E tests (includes core, metadata and remote tests)
 	# Runtime and other options can be configured using the FUNC_E2E_* environment variables. see e2e_test.go
 	FUNC_E2E_MATRIX=true go test -tags e2e -timeout 120m ./e2e -v -run TestMatrix_
+	go tool covdata textfmt -i=$${FUNC_E2E_GOCOVERDIR:-.coverage} -o coverage.txt
+
+.PHONY: test-e2e-matrix-smoke
+test-e2e-matrix-smoke: func-instrumented-bin ## Matrix tests that need no cluster: func run with each template, host builder by default
+	# Builders from FUNC_E2E_MATRIX_BUILDERS, host by default: the full matrix
+	# tests cover pack and s2i.
+	# Fails if no TestMatrix_Run subtest passed, as when it is renamed.
+	FUNC_E2E_MATRIX=true FUNC_E2E_MATRIX_BUILDERS=$${FUNC_E2E_MATRIX_BUILDERS:-host} go test -tags e2e -timeout 60m ./e2e -v -run '^TestMatrix_Run$$' \
+	  | tee /dev/stderr | grep -c -- '--- PASS: TestMatrix_Run/'
 	go tool covdata textfmt -i=$${FUNC_E2E_GOCOVERDIR:-.coverage} -o coverage.txt
 
 .PHONY: test-e2e-lifecycle

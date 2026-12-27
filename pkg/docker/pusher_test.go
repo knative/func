@@ -93,10 +93,25 @@ const (
 	registryHostname    = "my.testing.registry"
 	functionImageRemote = registryHostname + "/testuser/func:latest"
 
-	imageTarball    = "testdata/image.tar"
-	imageID         = "sha256:1fb61f35700f47e1e868f8b26fdd777016f96bb1b4b0b0e623efac39eb30d12e"
-	imageRepoDigest = "sha256:00af51d125f3092e157a7f8a717029412dc9d266c017e89cecdfeccb4cc3d7a7"
+	imageTarball = "testdata/image.tar"
+	imageID      = "sha256:1fb61f35700f47e1e868f8b26fdd777016f96bb1b4b0b0e623efac39eb30d12e"
 )
+
+// tarballDigest returns the digest of the image in imageTarball as
+// go-containerregistry pushes it. The push gzips the layers, and compress/gzip
+// output differs between Go releases, so the digest cannot be a constant.
+func tarballDigest(t *testing.T) string {
+	t.Helper()
+	img, err := tarball.ImageFromPath(imageTarball, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := img.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d.String()
+}
 
 var testCredProvider = oci.CredentialsProvider(func(ctx context.Context, registry string) (oci.Credentials, error) {
 	return oci.Credentials{
@@ -180,8 +195,12 @@ func TestPush(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
+				d, err := img.Digest()
+				if err != nil {
+					return nil, err
+				}
 				return mockImagePushResponse{io.NopCloser(strings.NewReader(`{
-    "status":  "latest: digest: ` + imageRepoDigest + ` size: ` + strconv.FormatInt(is, 10) + `"
+    "status":  "latest: digest: ` + d.String() + ` size: ` + strconv.FormatInt(is, 10) + `"
 }
 `))}, nil
 			}
@@ -277,7 +296,7 @@ func TestPush(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assert.Equal(t, d.String(), imageRepoDigest)
+			assert.Equal(t, d.String(), tarballDigest(t))
 
 			if !closeCalledOnMock {
 				t.Error("The Close() function has not been called on the Docker API Client.")

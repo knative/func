@@ -38,9 +38,9 @@ NAME
 SYNOPSIS
 	{{rootCmdUse}} deploy [-R|--remote] [-r|--registry] [-i|--image] [-n|--namespace]
 	             [-e|--env] [-s|--source] [-t|--revision] [-d|--source-dir]
-	             [-b|--build] [--builder] [--builder-image] [-p|--push]
+	             [--build] [-b|--builder] [--builder-image] [-u|--push]
 	             [--domain] [--platform] [--build-timestamp] [--pvc-size]
-	             [--service-account] [-c|--confirm] [-v|--verbose]
+	             [--service-account] [-p|--path] [-c|--confirm] [-v|--verbose]
 	             [--registry-insecure] [--registry-authfile] [--remote-storage-class]
 
 DESCRIPTION

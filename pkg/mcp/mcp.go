@@ -127,10 +127,16 @@ func New(options ...Option) *Server {
 			Title:   title,
 			Version: s.version},
 		&mcp.ServerOptions{
-			Instructions:       instructions(s.readonly.Load()),
-			HasPrompts:         true,
-			HasResources:       true,
-			HasTools:           true,
+			Instructions: instructions(s.readonly.Load()),
+			// Advertise prompts, resources, and tools even before any are
+			// registered, and keep the logging capability the SDK used to
+			// infer when those flags were set.
+			Capabilities: &mcp.ServerCapabilities{
+				Logging:   &mcp.LoggingCapabilities{},
+				Prompts:   &mcp.PromptCapabilities{ListChanged: true},
+				Resources: &mcp.ResourceCapabilities{ListChanged: true},
+				Tools:     &mcp.ToolCapabilities{ListChanged: true},
+			},
 			InitializedHandler: func(ctx context.Context, _ *mcp.InitializedRequest) { s.OnInit(ctx) },
 		})
 

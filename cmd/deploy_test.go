@@ -33,10 +33,67 @@ import (
 // a large overlap in tests because building is a subset of the deploy task)
 type commandConstructor func(ClientFactory) *cobra.Command
 
+// TestDeploy_BuilderImagesPreserved ensures that choosing another builder keeps
+// the builder image configured for it, unless one is provided.
+func TestDeploy_BuilderImagesPreserved(t *testing.T) {
+	testBuilderImagesPreserved(NewDeployCmd, t)
+}
+
 // TestDeploy_BuilderPersists ensures that the builder chosen is read from
 // the function by default, and is able to be overridden by flags/env vars.
 func TestDeploy_BuilderPersists(t *testing.T) {
 	testBuilderPersists(NewDeployCmd, t)
+}
+
+func testBuilderImagesPreserved(cmdFn commandConstructor, t *testing.T) {
+	t.Helper()
+	const packImage, s2iImage, newImage = "example.com/team/pack:latest", "example.com/team/s2i:latest", "example.com/team/new:latest"
+
+	tests := []struct {
+		name string
+		args []string
+		env  string
+		s2i  string // expected s2i builder image
+	}{
+		{name: "builder only", args: []string{"--builder=s2i"}, s2i: s2iImage},
+		{name: "builder and image flags", args: []string{"--builder=s2i", "--builder-image=" + newImage}, s2i: newImage},
+		{name: "builder flag and image env", args: []string{"--builder=s2i"}, env: newImage, s2i: newImage},
+		{name: "same image as the previous builder", args: []string{"--builder=s2i", "--builder-image=" + packImage}, s2i: packImage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := FromTempDirectory(t)
+			f, err := fn.New().Init(fn.Function{Runtime: "node", Root: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.Build.Builder = builders.Pack
+			f.Build.BuilderImages = map[string]string{builders.Pack: packImage, builders.S2I: s2iImage}
+			if err = f.Write(); err != nil {
+				t.Fatal(err)
+			}
+			if tt.env != "" {
+				t.Setenv("FUNC_BUILDER_IMAGE", tt.env)
+			}
+
+			viper.Reset()
+			cmd := cmdFn(NewTestClient(fn.WithRegistry(TestRegistry), fn.WithDeployer(mock.NewDeployer())))
+			cmd.SetArgs(tt.args)
+			if err = cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+
+			if f, err = fn.NewFunction(root); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.Build.BuilderImages[builders.S2I]; got != tt.s2i {
+				t.Errorf("expected s2i builder image %q, got %q", tt.s2i, got)
+			}
+			if got := f.Build.BuilderImages[builders.Pack]; got != packImage {
+				t.Errorf("expected pack builder image %q, got %q", packImage, got)
+			}
+		})
+	}
 }
 
 func testBuilderPersists(cmdFn commandConstructor, t *testing.T) {
@@ -244,7 +301,7 @@ func testConfigPrecedence(cmdFn commandConstructor, t *testing.T) {
 	root := FromTempDirectory(t)
 	t.Setenv("XDG_CONFIG_HOME", home) // sets registry.example.com/global
 	f := fn.Function{Runtime: "go", Root: root, Name: "f"}
-	if f, err = fn.New().Init(f); err != nil {
+	if _, err = fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmdFn(clientFn).Execute(); err != nil {
@@ -1393,8 +1450,7 @@ func TestDeploy_Namespace(t *testing.T) {
 
 	// A function which will be repeatedly, mockingly deployed
 	f := fn.Function{Root: root, Runtime: "go", Registry: TestRegistry}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1558,8 +1614,7 @@ func TestDeploy_NamespaceRedeployWarning(t *testing.T) {
 		Root:    root,
 		Deploy:  fn.DeploySpec{Namespace: "funcns", Deployer: deployers.Default},
 	}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1585,7 +1640,7 @@ func TestDeploy_NamespaceRedeployWarning(t *testing.T) {
 	}
 
 	// Ensure the function was saved as having been deployed to the correct ns
-	f, err = fn.NewFunction(root)
+	f, err := fn.NewFunction(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1610,7 +1665,7 @@ func TestDeploy_NamespaceUpdateWarning(t *testing.T) {
 			Deployer:  deployers.Default,
 		},
 	}
-	f, err := fn.New().Init(f)
+	_, err := fn.New().Init(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1668,7 +1723,7 @@ func TestDeploy_BasicRedeployInCorrectNamespace(t *testing.T) {
 		Root:     root,
 		Registry: TestRegistry,
 	}
-	f, err := fn.New().Init(f)
+	_, err := fn.New().Init(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1708,7 +1763,7 @@ func TestDeploy_BasicRedeployPipelinesCorrectNamespace(t *testing.T) {
 		Root:     root,
 		Registry: TestRegistry,
 	}
-	f, err := fn.New().Init(f)
+	_, err := fn.New().Init(f)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1760,8 +1815,7 @@ func TestDeploy_NamespaceChangePreservesExternalRegistry(t *testing.T) {
 		Registry: "docker.io/user",
 		Deploy:   fn.DeploySpec{Namespace: "ns1", Deployer: deployers.Default},
 	}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1795,8 +1849,7 @@ func TestDeploy_NamespaceChangeUpdatesInternalRegistry(t *testing.T) {
 		Registry: "image-registry.openshift-image-registry.svc:5000/ns1",
 		Deploy:   fn.DeploySpec{Namespace: "ns1", Deployer: deployers.Default},
 	}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1924,8 +1977,7 @@ func testRegistryLoads(cmdFn commandConstructor, t *testing.T) {
 		Runtime:  "go",
 		Registry: "example.com/alice",
 	}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1936,7 +1988,7 @@ func testRegistryLoads(cmdFn commandConstructor, t *testing.T) {
 		t.Fatal(err)
 	}
 
-	f, err = fn.NewFunction(root)
+	f, err := fn.NewFunction(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2212,8 +2264,7 @@ func TestDeploy_UnsetFlag(t *testing.T) {
 
 	// Create a function
 	f := fn.Function{Runtime: "go", Root: root, Registry: TestRegistry}
-	f, err := fn.New().Init(f)
-	if err != nil {
+	if _, err := fn.New().Init(f); err != nil {
 		t.Fatal(err)
 	}
 
@@ -2226,7 +2277,7 @@ func TestDeploy_UnsetFlag(t *testing.T) {
 	}
 
 	// Load the function and confirm the domain was persisted
-	f, err = fn.NewFunction(root)
+	f, err := fn.NewFunction(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3545,17 +3596,17 @@ func TestDeploy_ClusterPrecheckWarning(t *testing.T) {
 // a failed precheck stops the deploy before anything is built, pushed or
 // deployed, while a passed one lets it go on.
 func TestDeploy_ClusterPrecheck(t *testing.T) {
-	missing := errors.New("Knative Serving is not installed on the cluster")
+	missing := errors.New("the cluster lacks what the deploy needs")
 	tests := []struct {
 		name         string
 		args         []string
 		precheckErr  error
 		wantDeployer string
 	}{
-		{name: "default deployer", precheckErr: missing, wantDeployer: "knative"},
+		{name: "default deployer", precheckErr: missing, wantDeployer: deployers.Default},
 		{name: "raw", args: []string{"--deployer", "raw"}, precheckErr: missing, wantDeployer: "raw"},
 		{name: "keda", args: []string{"--deployer", "keda"}, precheckErr: missing, wantDeployer: "keda"},
-		{name: "passed", wantDeployer: "knative"},
+		{name: "passed", wantDeployer: deployers.Default},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
