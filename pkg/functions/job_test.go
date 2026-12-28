@@ -129,6 +129,62 @@ func TestJob_NewCleansAllOrphanedDirectories(t *testing.T) {
 	}
 }
 
+// TestJob_NewKeepsActiveDirectories ensures that creating a job does not remove
+// the directory of another which is still listening, whichever address it is
+// bound to. On Windows a port in use on a specific address can still be bound
+// on the wildcard address.
+func TestJob_NewKeepsActiveDirectories(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "::1", "0.0.0.0"} {
+		t.Run(host, func(t *testing.T) {
+			root, rm := Mktemp(t)
+			t.Cleanup(rm)
+			f, err := fn.New().Init(fn.Function{Runtime: "go", Root: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// newJob creates a job on an available port of the host
+			newJob := func() (*fn.Job, net.Listener) {
+				l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+				if err != nil {
+					if host == "::1" {
+						t.Skipf("IPv6 loopback is not available: %v", err)
+					}
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = l.Close() })
+				_, port, err := net.SplitHostPort(l.Addr().String())
+				if err != nil {
+					t.Fatal(err)
+				}
+				j, err := fn.NewJob(f, host, port, nil, nil, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return j, l
+			}
+
+			first, l := newJob()
+			second, _ := newJob()
+			if _, err := os.Stat(first.Dir()); err != nil {
+				t.Fatalf("active job directory was removed: %v", err)
+			}
+
+			// Once it stops listening its directory is orphaned
+			if err := l.Close(); err != nil {
+				t.Fatal(err)
+			}
+			_, _ = newJob()
+			if _, err := os.Stat(first.Dir()); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("orphaned job directory was not removed: %v", err)
+			}
+			if _, err := os.Stat(second.Dir()); err != nil {
+				t.Errorf("active job directory was removed: %v", err)
+			}
+		})
+	}
+}
+
 // TestJob_Stop ensures that stopping a local job results in the API no longer
 // recognizing it as running, and invokes the onStop function
 func TestJob_Stop(t *testing.T) {
