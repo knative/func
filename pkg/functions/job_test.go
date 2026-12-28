@@ -131,8 +131,8 @@ func TestJob_NewCleansAllOrphanedDirectories(t *testing.T) {
 
 // TestJob_NewKeepsActiveDirectories ensures that creating a job does not remove
 // the directory of another which is still listening, whichever address it is
-// bound to. On Windows a port in use on a specific address can still be bound
-// on the wildcard address.
+// bound to. On Windows and macOS a port in use on a specific address can by
+// default still be bound on the wildcard address.
 func TestJob_NewKeepsActiveDirectories(t *testing.T) {
 	for _, host := range []string{"127.0.0.1", "::1", "0.0.0.0"} {
 		t.Run(host, func(t *testing.T) {
