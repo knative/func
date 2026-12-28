@@ -189,9 +189,10 @@ func sendEvent(ctx context.Context, route string, m InvokeMessage, t http.RoundT
 	}
 
 	evt, result := c.Request(cloudevents.ContextWithTarget(ctx, route), event)
-	if cloudevents.IsUndelivered(result) {
-		err = fmt.Errorf("unable to invoke: %v", result)
-	} else if evt != nil { // Check for nil in case no event is returned
+	if err = eventResultError(route, result); err != nil {
+		return
+	}
+	if evt != nil { // Check for nil in case no event is returned
 		resp = evt.String()
 	}
 
@@ -242,12 +243,28 @@ func sendGetEvent(ctx context.Context, route string, m InvokeMessage, t http.Rou
 	}
 
 	evt, result := c.Request(cloudevents.ContextWithTarget(ctx, route), event)
-	if cloudevents.IsUndelivered(result) {
-		err = fmt.Errorf("unable to invoke: %v", result)
-	} else if evt != nil { // Check for nil in case no event is returned
+	if err = eventResultError(route, result); err != nil {
+		return
+	}
+	if evt != nil { // Check for nil in case no event is returned
 		resp = evt.String()
 	}
 	return
+}
+
+// eventResultError returns an error if the event was not delivered or was
+// rejected (NACK), and nil if it was accepted.
+// Do not use !IsACK here: when a response is not itself an event, the SDK wraps
+// its result in an ACK receipt, so a rejection can match both ACK and NACK.
+func eventResultError(route string, result cloudevents.Result) error {
+	if !cloudevents.IsUndelivered(result) && !cloudevents.IsNACK(result) {
+		return nil
+	}
+	var httpResult *cehttp.Result
+	if cloudevents.ResultAs(result, &httpResult) {
+		return fmt.Errorf("failure invoking '%v' (HTTP %v)", route, httpResult.StatusCode)
+	}
+	return fmt.Errorf("unable to invoke: %v", result)
 }
 
 // sendPost to the route populated with data in the invoke message.
