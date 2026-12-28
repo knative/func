@@ -113,10 +113,12 @@ func TestInt_KafkaScaleToZero(t *testing.T) {
 }
 
 // waitForZeroReplicas waits until the deployment is scaled to zero and none of
-// its replicas are left.
+// its pods are left. The deployment's status does not count terminating pods,
+// and one of those could still consume a record, so the pods are listed too.
 func waitForZeroReplicas(t *testing.T, ctx context.Context, cliSet *kubernetes.Clientset, ns, name string) {
 	t.Helper()
 	var spec, current int32
+	var pods int
 	err := wait.PollUntilContextTimeout(ctx, time.Second, time.Minute*3, true, func(ctx context.Context) (bool, error) {
 		d, err := cliSet.AppsV1().Deployments(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
@@ -128,9 +130,19 @@ func waitForZeroReplicas(t *testing.T, ctx context.Context, cliSet *kubernetes.C
 		if d.Spec.Replicas != nil {
 			spec = *d.Spec.Replicas
 		}
-		return spec == 0 && current == 0, nil
+		selector, err := metav1.LabelSelectorAsSelector(d.Spec.Selector)
+		if err != nil {
+			return false, err
+		}
+		list, err := cliSet.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
+		if err != nil {
+			t.Logf("list pods error, retrying. %v", err)
+			return false, nil
+		}
+		pods = len(list.Items)
+		return spec == 0 && current == 0 && pods == 0, nil
 	})
 	if err != nil {
-		t.Fatalf("deployment %s did not scale to zero: %v (spec %d, current %d)", name, err, spec, current)
+		t.Fatalf("deployment %s did not scale to zero: %v (spec %d, current %d, pods %d)", name, err, spec, current, pods)
 	}
 }
