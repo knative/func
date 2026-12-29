@@ -37,8 +37,6 @@ func TestInt_Metadata(t *testing.T) {
 }
 
 func TestInt_Events(t *testing.T) {
-	t.Skip("Keda deployer does not support func subscribe yet")
-
 	deployertesting.TestInt_Events(t,
 		keda.NewDeployer(keda.WithDeployerVerbose(false)),
 		keda.NewRemover(false),
