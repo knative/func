@@ -627,8 +627,19 @@ func ensureCached(job buildJob, layer v1.Layer) (err error) {
 		return
 	}
 
+	size, err := layer.Size()
+	if err != nil {
+		return
+	}
+
+	// A cached layer of another size is the rest of an interrupted download.
+	// It is downloaded again.
 	cachePath := filepath.Join(job.cacheDir(), digest.Hex)
-	if _, err = os.Stat(cachePath); !os.IsNotExist(err) {
+	info, err := os.Stat(cachePath)
+	if err != nil && !os.IsNotExist(err) {
+		return
+	}
+	if err == nil && info.Size() == size {
 		if job.verbose {
 			fmt.Fprintf(os.Stderr, "Using cached base layer: %v\n", digest.Hex)
 		}
@@ -641,12 +652,27 @@ func ensureCached(job buildJob, layer v1.Layer) (err error) {
 	}
 	defer reader.Close()
 
-	file, err := os.Create(cachePath)
+	// Download into the build directory, and move the layer into the cache only
+	// when it is complete. The next build removes what an interrupted download
+	// leaves behind.
+	file, err := os.CreateTemp(job.buildDir(), digest.Hex)
 	if err != nil {
 		return
 	}
+	defer file.Close()
 
 	if _, err = io.Copy(file, reader); err != nil {
+		return
+	}
+	// CreateTemp gives access to the owner only, unlike for the other blobs
+	if err = file.Chmod(0644); err != nil {
+		return
+	}
+	// Need to close before rename
+	if err = file.Close(); err != nil {
+		return
+	}
+	if err = os.Rename(file.Name(), cachePath); err != nil {
 		return
 	}
 	if job.verbose {

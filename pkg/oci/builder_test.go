@@ -14,9 +14,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/google/go-cmp/cmp"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/types"
 	fn "knative.dev/func/pkg/functions"
 	. "knative.dev/func/pkg/testing"
 )
@@ -881,4 +884,87 @@ func TestValidatedLinkTarget_RootedTarget(t *testing.T) {
 	if tgt, err := validatedLinkTarget(root, link); err == nil {
 		t.Fatalf("expected an error for a rooted link target, got target %q", tgt)
 	}
+}
+
+// interruptedLayer is a layer whose first download breaks off halfway.
+type interruptedLayer struct {
+	v1.Layer
+	downloads int
+}
+
+func (l *interruptedLayer) Compressed() (io.ReadCloser, error) {
+	l.downloads++
+	r, err := l.Layer.Compressed()
+	if err != nil || l.downloads > 1 {
+		return r, err
+	}
+	size, err := l.Size()
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(io.LimitReader(r, size/2), iotest.ErrReader(io.ErrUnexpectedEOF)), r}, nil
+}
+
+// TestWriteBaseLayer_InterruptedDownload ensures that a base layer whose
+// download broke off does not end up in an image. The next build downloads it
+// again, and the one after that uses the cache. A partial layer that an older
+// version left in the cache is replaced as well.
+func TestWriteBaseLayer_InterruptedDownload(t *testing.T) {
+	complete, err := random.Layer(4096, types.OCILayer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := complete.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	layer := &interruptedLayer{Layer: complete}
+	job := buildJob{function: fn.Function{Root: t.TempDir()}}
+	cached := filepath.Join(job.cacheDir(), digest.Hex)
+
+	build := func() error {
+		if err := setup(job); err != nil {
+			t.Fatal(err)
+		}
+		return writeBaseLayer(job, layer)
+	}
+	checkBuild := func(name string, downloads int) {
+		t.Helper()
+		if err := build(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		f, err := os.Open(filepath.Join(job.blobsDir(), digest.Hex))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		got, _, err := v1.SHA256(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != digest {
+			t.Errorf("%s: layer in the image has digest %v, want %v", name, got, digest)
+		}
+		if layer.downloads != downloads {
+			t.Errorf("%s: got %d downloads so far, want %d", name, layer.downloads, downloads)
+		}
+	}
+
+	if err := build(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("interrupted build: got error %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	if _, err := os.Stat(cached); !os.IsNotExist(err) {
+		t.Errorf("the interrupted download is in the cache (stat error: %v)", err)
+	}
+	checkBuild("build after the interruption", 2)
+	checkBuild("build with the layer in the cache", 2)
+
+	if err := os.Truncate(cached, 100); err != nil {
+		t.Fatal(err)
+	}
+	checkBuild("build with a partial layer in the cache", 3)
+	checkBuild("build after the repair", 3)
 }
