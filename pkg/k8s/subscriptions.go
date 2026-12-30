@@ -48,10 +48,13 @@ func listSubscriptions(ctx context.Context, eventingClient clienteventingv1.KnEv
 	hosts := functionHosts(name, namespace, routes)
 	subscriptions := make([]fn.Subscription, 0, len(triggers.Items))
 	for _, trigger := range triggers.Items {
-		if !triggerMatches(trigger, name, hosts) {
+		if !triggerMatches(trigger, name, namespace, hosts) {
 			continue
 		}
-		filterAttrs := trigger.Spec.Filter.Attributes
+		var filterAttrs eventingv1.TriggerFilterAttributes
+		if trigger.Spec.Filter != nil {
+			filterAttrs = trigger.Spec.Filter.Attributes
+		}
 		subscriptions = append(subscriptions, fn.Subscription{
 			Source: filterAttrs["source"],
 			Type:   filterAttrs["type"],
@@ -62,11 +65,14 @@ func listSubscriptions(ctx context.Context, eventingClient clienteventingv1.KnEv
 }
 
 // triggerMatches reports whether the trigger sends events to the function,
-// which it refers to either by name or by URI.
-func triggerMatches(trigger eventingv1.Trigger, name string, hosts sets.Set[string]) bool {
-	subscriber := trigger.Spec.Subscriber
-	return (subscriber.Ref != nil && subscriber.Ref.Name == name) ||
-		(subscriber.URI != nil && hosts.Has(subscriber.URI.URL().Hostname()))
+// which it refers to either as a Service or by URI.
+func triggerMatches(trigger eventingv1.Trigger, name, namespace string, hosts sets.Set[string]) bool {
+	ref, uri := trigger.Spec.Subscriber.Ref, trigger.Spec.Subscriber.URI
+	if ref != nil {
+		return ref.Kind == "Service" && ref.Name == name &&
+			(ref.Namespace == "" || ref.Namespace == namespace)
+	}
+	return uri != nil && hosts.Has(uri.URL().Hostname())
 }
 
 // functionHosts returns the hostnames of the function's cluster-local address

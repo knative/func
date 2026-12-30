@@ -29,6 +29,13 @@ func TestListSubscriptions_Matching(t *testing.T) {
 		}
 		return duckv1.Destination{URI: u}
 	}
+	inNamespace := func(namespace string) duckv1.Destination {
+		d := byName("myfn")
+		d.Ref.Namespace = namespace
+		return d
+	}
+	channel := byName("myfn")
+	channel.Ref.Kind = "Channel"
 	otherWithPath := byName("other")
 	otherWithPath.URI = &apis.URL{Path: "/events"}
 
@@ -42,6 +49,9 @@ func TestListSubscriptions_Matching(t *testing.T) {
 		{"short cluster-local address", byURI("http://myfn.myns.svc"), true},
 		{"port and path", byURI("http://myfn.myns.svc.cluster.local:80/events"), true},
 		{"route", byURI("https://myfn.example.com"), true},
+		{"name in the same namespace", inNamespace("myns"), true},
+		{"name in another namespace", inNamespace("prod"), false},
+		{"channel with the same name", channel, false},
 		{"name of another function", byName("other"), false},
 		{"name of another function, with a path", otherWithPath, false},
 		{"address of another function", byURI("http://other.myns.svc.cluster.local"), false},
@@ -74,6 +84,24 @@ func TestListSubscriptions_Matching(t *testing.T) {
 				t.Fatalf("expected %v, got %v", want, got)
 			}
 		})
+	}
+}
+
+// TestListSubscriptions_NoFilter ensures that a Trigger without a filter is listed.
+func TestListSubscriptions_NoFilter(t *testing.T) {
+	trigger := eventingv1.Trigger{Spec: eventingv1.TriggerSpec{
+		Broker:     "mybroker",
+		Subscriber: duckv1.Destination{Ref: &duckv1.KReference{Kind: "Service", Name: "myfn"}},
+	}}
+	client := clienteventingv1.NewMockKnEventingClient(t, "myns")
+	client.Recorder().ListTriggers(&eventingv1.TriggerList{Items: []eventingv1.Trigger{trigger}}, nil)
+
+	got, err := listSubscriptions(t.Context(), client, "myfn", "myns", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != (fn.Subscription{Broker: "mybroker"}) {
+		t.Fatalf("expected one subscription to mybroker, got %v", got)
 	}
 }
 
