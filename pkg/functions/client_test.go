@@ -2268,6 +2268,25 @@ func TestClient_Invoke_CloudEventErrors(t *testing.T) {
 				}
 			})
 		}
+		t.Run(method+" 500 with event", func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Ce-Specversion", "1.0")
+				w.Header().Set("Ce-Id", "1")
+				w.Header().Set("Ce-Source", "s")
+				w.Header().Set("Ce-Type", "t")
+				w.WriteHeader(500)
+				_, _ = w.Write([]byte(`{"reason":"database is down"}`))
+			}))
+			defer s.Close()
+
+			message := fn.NewInvokeMessage()
+			message.RequestType = method
+			_, _, err := client.Invoke(t.Context(), f.Root, s.URL, message)
+			if err == nil || !strings.Contains(err.Error(), "HTTP 500") || !strings.Contains(err.Error(), "database is down") {
+				t.Fatalf("expected an HTTP 500 error with the event, got %v", err)
+			}
+		})
 		t.Run(method+" unreachable", func(t *testing.T) {
 			s := httptest.NewServer(http.NotFoundHandler())
 			s.Close()
