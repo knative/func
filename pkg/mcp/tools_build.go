@@ -27,7 +27,7 @@ func (s *Server) buildHandler(ctx context.Context, r *mcp.CallToolRequest, input
 	if err = validatePath(input.Path); err != nil {
 		return
 	}
-	out, err := s.executor.Execute(ctx, "build", input.Args()...)
+	out, err := s.executeWithProgress(ctx, r, "build", input.Args()...)
 	if err != nil {
 		err = fmt.Errorf("%w\n%s", err, string(out))
 		return

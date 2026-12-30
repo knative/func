@@ -27,7 +27,7 @@ func (s *Server) deployHandler(ctx context.Context, r *mcp.CallToolRequest, inpu
 	if err = validatePath(input.Path); err != nil {
 		return
 	}
-	out, err := s.executor.Execute(ctx, "deploy", input.Args()...)
+	out, err := s.executeWithProgress(ctx, r, "deploy", input.Args()...)
 	if err != nil {
 		err = fmt.Errorf("%w\n%s", err, string(out))
 		return

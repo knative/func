@@ -2,6 +2,7 @@ package mock
 
 import (
 	"context"
+	"strings"
 )
 
 // Executor is a mock implementation of the command executor interface.
@@ -15,6 +16,9 @@ type Executor struct {
 
 	ExecuteEnvInvoked bool
 	ExecuteEnvFn      func(ctx context.Context, env []string, subcommand string, args ...string) ([]byte, error)
+
+	ExecuteStreamInvoked bool
+	ExecuteStreamFn      func(ctx context.Context, onLine func(string), subcommand string, args ...string) ([]byte, error)
 }
 
 // NewExecutor creates a new mock executor
@@ -57,4 +61,24 @@ func (m *Executor) ExecuteSplit(ctx context.Context, subcommand string, args ...
 	}
 
 	return []byte(""), []byte(""), nil
+}
+
+// ExecuteStream implements the executor interface, recording invocation
+// details and delegating to ExecuteStreamFn if provided. Without
+// ExecuteStreamFn it falls back to Execute and reports each line of its
+// output, so tests which only set ExecuteFn need not change.
+func (m *Executor) ExecuteStream(ctx context.Context, onLine func(string), subcommand string, args ...string) ([]byte, error) {
+	m.ExecuteStreamInvoked = true
+
+	if m.ExecuteStreamFn != nil {
+		return m.ExecuteStreamFn(ctx, onLine, subcommand, args...)
+	}
+
+	out, err := m.Execute(ctx, subcommand, args...)
+	for _, line := range strings.Split(string(out), "\n") {
+		if line != "" {
+			onLine(line)
+		}
+	}
+	return out, err
 }
