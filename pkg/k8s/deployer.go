@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1146,9 +1147,13 @@ func withOpenAddress(ee []fn.Env) []fn.Env {
 // {{ configMap:name:key }} reference becomes an env var source. A nil or
 // incomplete Kafka config leaves envVars unchanged.
 func AppendKafkaEnvs(envVars []corev1.EnvVar, kafka *fn.KafkaConfig, referencedSecrets, referencedConfigMaps *sets.Set[string]) ([]corev1.EnvVar, error) {
-	for _, e := range fn.KafkaConnectionEnvs(kafka) {
+	connectionEnvs := fn.KafkaConnectionEnvs(kafka)
+	if slices.ContainsFunc(connectionEnvs, func(e fn.KafkaRuntimeEnv) bool { return needsEnvEscape(e.Value) }) {
+		envVars = append(envVars, corev1.EnvVar{Name: kafkaDollarEnv, Value: "$"})
+	}
+	for _, e := range connectionEnvs {
 		if e.Field == "" {
-			envVars = append(envVars, corev1.EnvVar{Name: e.Name, Value: e.Value})
+			envVars = append(envVars, corev1.EnvVar{Name: e.Name, Value: escapeEnvValue(e.Value)})
 			continue
 		}
 		var err error
@@ -1386,7 +1391,30 @@ func appendKafkaEnvValue(envVars []corev1.EnvVar, name, value string, referenced
 		}
 		return append(envVars, corev1.EnvVar{Name: name, ValueFrom: valueFrom}), nil
 	}
-	return append(envVars, corev1.EnvVar{Name: name, Value: value}), nil
+	return append(envVars, corev1.EnvVar{Name: name, Value: escapeEnvValue(value)}), nil
+}
+
+// kafkaDollarEnv holds a single $ for the values escapeEnvValue rewrites.
+const kafkaDollarEnv = "FUNC_DOLLAR"
+
+// needsEnvEscape reports whether Kubernetes would change value: it expands
+// $(NAME) in an env var's value and turns $$ into $.
+func needsEnvEscape(value string) bool {
+	return strings.Contains(value, "$$") || strings.Contains(value, "$(")
+}
+
+// escapeEnvValue returns value written so that the container receives it as
+// given. A value that needs it gets $(FUNC_DOLLAR) for each $, so the container
+// must define kafkaDollarEnv before it.
+//
+// The usual $$ escape is not enough. KEDA expands the sidecar's credentials
+// itself and does not unescape a $$ in the last three characters, so it would
+// read a password ending in $$ or $( wrong.
+func escapeEnvValue(value string) string {
+	if !needsEnvEscape(value) {
+		return value
+	}
+	return strings.ReplaceAll(value, "$", "$("+kafkaDollarEnv+")")
 }
 
 func createEnvFromSource(value string, referencedSecrets, referencedConfigMaps *sets.Set[string]) (*corev1.EnvFromSource, error) {
