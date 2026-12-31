@@ -456,6 +456,54 @@ func Test_FuncIgnorePreexistingS2iIgnore(t *testing.T) {
 	}
 }
 
+// Test_ExcludeRegExp ensures that env files are kept out of the build while
+// source files that only have ".env" inside their name are not.
+// S2I matches the expression against absolute paths, so the directories above
+// the function count as well.
+func Test_ExcludeRegExp(t *testing.T) {
+	root, done := Mktemp(t)
+	defer done()
+
+	var exclude *regexp.Regexp
+	i := &mockImpl{BuildFn: func(cfg *api.Config) (*api.Result, error) {
+		exclude = regexp.MustCompile(cfg.ExcludeRegExp)
+		return nil, nil
+	}}
+	b := s2i.NewBuilder(s2i.WithImpl(i), s2i.WithDockerClient(mockDocker{}))
+	if err := b.Build(t.Context(), fn.Function{Root: root, Runtime: "node"}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		path    string
+		exclude bool
+	}{
+		{"/src/fn/.env", true},
+		{"/src/fn/.env.local", true},
+		{"/src/fn/.envrc", true},
+		{"/src/fn/prod.env", true},
+		{"/src/fn/config/.env", true},
+		{"/src/fn/.git/config", true},
+		{"/src/fn/node_modules", true},
+		{"/src/fn/node_modules/pkg/index.js", true},
+		{"/src/fn/.func/built-image", true},
+
+		{"/src/fn/.func/build/bin/assemble", false},
+		{"/src/fn/index.js", false},
+		{"/src/fn/config.env.js", false},
+		{"/src/fn/app.environment.ts", false},
+		{"/src/fn/types/process.env.d.ts", false},
+		{"/src/my.environment/fn/lib", false},
+	}
+	for _, test := range tests {
+		t.Run(test.path, func(t *testing.T) {
+			if got := exclude.MatchString(test.path); got != test.exclude {
+				t.Errorf("excluded = %v, want %v", got, test.exclude)
+			}
+		})
+	}
+}
+
 // Test_ScaffoldWritesToFuncBuild ensures that scaffolding for Go/Python
 // runtimes is written to .func/build/ instead of .s2i/build/
 func Test_ScaffoldWritesToFuncBuild(t *testing.T) {
