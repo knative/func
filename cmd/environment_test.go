@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"knative.dev/func/pkg/pipelines/tekton"
@@ -59,5 +61,28 @@ func TestEnvironment_TaskImages(t *testing.T) {
 		if got[x.name] != x.to {
 			t.Errorf("%s = %q, want %q", x.name, got[x.name], x.to)
 		}
+	}
+}
+
+// TestEnvironment_NoKubeconfig ensures that a missing kubeconfig is reported
+// on stderr, so that stdout can still be parsed.
+func TestEnvironment_NoKubeconfig(t *testing.T) {
+	root := FromTempDirectory(t)
+	t.Setenv("KUBECONFIG", filepath.Join(root, "missing"))
+
+	var stdout, stderr bytes.Buffer
+	cmd := NewEnvironmentCmd(NewTestClient(), &Version{Vers: "v0.42.0"})
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"--format", "json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+
+	if !json.Valid(stdout.Bytes()) {
+		t.Errorf("stdout is not JSON:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "error getting client config") {
+		t.Errorf("stderr = %q, want the client config error", stderr.String())
 	}
 }
