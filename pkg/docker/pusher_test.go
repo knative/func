@@ -1,7 +1,6 @@
 package docker_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -9,8 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +30,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
 	regTypes "github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/moby/moby/api/pkg/authconfig"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/api/types/jsonstream"
 	"github.com/moby/moby/client"
@@ -88,8 +86,10 @@ func TestGetRegistry(t *testing.T) {
 }
 
 const (
-	testUser            = "testuser"
-	testPwd             = "testpwd"
+	testUser = "testuser"
+	// The "?" is encoded differently by standard and URL-safe base64 here,
+	// and the Docker API only accepts the latter.
+	testPwd             = "testpw?d"
 	registryHostname    = "my.testing.registry"
 	functionImageRemote = registryHostname + "/testuser/func:latest"
 
@@ -153,20 +153,7 @@ func TestPush(t *testing.T) {
 					return nil, fmt.Errorf("unexpected ref")
 				}
 
-				var err error
-
-				authData, err := base64.StdEncoding.DecodeString(options.RegistryAuth)
-				if err != nil {
-					return nil, err
-				}
-
-				authStruct := struct {
-					Username, Password string
-				}{}
-
-				dec := json.NewDecoder(bytes.NewReader(authData))
-
-				err = dec.Decode(&authStruct)
+				authConfig, err := authconfig.Decode(options.RegistryAuth)
 				if err != nil {
 					return nil, err
 				}
@@ -174,8 +161,8 @@ func TestPush(t *testing.T) {
 				remoteOpts := []remote.Option{
 					remote.WithTransport(transport),
 					remote.WithAuth(&authn.Basic{
-						Username: authStruct.Username,
-						Password: authStruct.Password,
+						Username: authConfig.Username,
+						Password: authConfig.Password,
 					}),
 				}
 				tag, err := name.NewTag(ref)
