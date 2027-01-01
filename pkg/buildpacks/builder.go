@@ -92,13 +92,20 @@ func NewBuilder(options ...Option) *Builder {
 
 	// Stream logs to stdout or buffer only for display on error. Either way
 	// they are also watched for the CA certificates added during the build.
+	// stdout and stderr are watched separately, as a line of one may be
+	// written in more than one call with output of the other in between.
 	if b.verbose {
 		b.logger = logging.NewLogWithWriters(
-			io.MultiWriter(color.Stdout(), &b.caCerts),
-			io.MultiWriter(color.Stderr(), &b.caCerts),
+			io.MultiWriter(color.Stdout(), b.caCerts.stream()),
+			io.MultiWriter(color.Stderr(), b.caCerts.stream()),
 			logging.WithVerbose())
 	} else {
-		b.logger = logging.NewSimpleLogger(io.MultiWriter(&b.outBuff, &b.caCerts))
+		l := logging.NewSimpleLogger(&b.outBuff)
+		b.logger = levelWriterLogger{
+			Logger: l,
+			info:   io.MultiWriter(l.Writer(), b.caCerts.stream()),
+			error:  io.MultiWriter(l.Writer(), b.caCerts.stream()),
+		}
 	}
 
 	return b
@@ -342,39 +349,57 @@ func checkCAApplied(got, want int) error {
 		"Run with -v to see the build log", ErrBuildCANotApplied, got, want)
 }
 
-// caCertsWatcher is an io.Writer for the build output which sums the CA
-// certificates the Paketo CA Certificates buildpack reports as added. Output
-// is split into lines, as a line may be written in more than one call. It is
-// safe for concurrent use, as pack writes stdout and stderr separately.
+// caCertsWatcher sums the CA certificates the Paketo CA Certificates
+// buildpack reports as added in the build output. Each output stream is
+// written to its own writer from stream, which splits it into lines, as a line
+// may be written in more than one call. It is safe for concurrent use, as pack
+// writes stdout and stderr separately.
 type caCertsWatcher struct {
-	mu    sync.Mutex
-	line  []byte
-	count int
+	mu      sync.Mutex
+	streams []*caCertsStream
+	count   int
 }
 
-func (w *caCertsWatcher) Write(p []byte) (int, error) {
+// caCertsStream is the writer of one output stream of a caCertsWatcher.
+type caCertsStream struct {
+	w    *caCertsWatcher
+	line []byte
+}
+
+// stream returns a new writer for one output stream.
+func (w *caCertsWatcher) stream() io.Writer {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.line = append(w.line, p...)
+	s := &caCertsStream{w: w}
+	w.streams = append(w.streams, s)
+	return s
+}
+
+func (s *caCertsStream) Write(p []byte) (int, error) {
+	s.w.mu.Lock()
+	defer s.w.mu.Unlock()
+	s.line = append(s.line, p...)
 	for {
-		i := bytes.IndexByte(w.line, '\n')
+		i := bytes.IndexByte(s.line, '\n')
 		if i < 0 {
 			break
 		}
-		w.match(w.line[:i])
-		w.line = w.line[i+1:]
+		s.w.match(s.line[:i])
+		s.line = s.line[i+1:]
 	}
 	return len(p), nil
 }
 
 // added returns the number of CA certificates reported as added since the
-// last reset, including an unterminated last line.
+// last reset, including an unterminated last line of each stream.
 func (w *caCertsWatcher) added() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.line) > 0 {
-		w.match(w.line)
-		w.line = nil
+	for _, s := range w.streams {
+		if len(s.line) > 0 {
+			w.match(s.line)
+			s.line = nil
+		}
 	}
 	return w.count
 }
@@ -383,7 +408,9 @@ func (w *caCertsWatcher) added() int {
 func (w *caCertsWatcher) reset() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.line = nil
+	for _, s := range w.streams {
+		s.line = nil
+	}
 	w.count = 0
 }
 
@@ -393,6 +420,23 @@ func (w *caCertsWatcher) match(line []byte) {
 			w.count += n
 		}
 	}
+}
+
+// levelWriterLogger is a pack logger whose info and error output, as pack
+// gets it with logging.GetWriterForLevel to write the build output, go to
+// their own writers. pack's simple logger has one writer for both.
+type levelWriterLogger struct {
+	logging.Logger
+	info, error io.Writer
+}
+
+// WriterForLevel returns the writer for the level, as
+// logging.GetWriterForLevel calls it.
+func (l levelWriterLogger) WriterForLevel(level logging.Level) io.Writer {
+	if level == logging.ErrorLevel {
+		return l.error
+	}
+	return l.info
 }
 
 const (

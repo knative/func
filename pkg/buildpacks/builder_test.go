@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -619,6 +620,8 @@ func TestBuild_CAFileNotApplied(t *testing.T) {
 			fmt.Fprint(w, "[builder]   Added 2 additional CA cert")
 			fmt.Fprint(w, "ificate(s) to system truststore\n")
 		}},
+		{name: "line written in parts around stderr", log: logCAAddedAroundStderr},
+		{name: "line written in parts around stderr verbose", verbose: true, log: logCAAddedAroundStderr},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var (
@@ -639,6 +642,15 @@ func TestBuild_CAFileNotApplied(t *testing.T) {
 			}
 		})
 	}
+}
+
+// logCAAddedAroundStderr logs the line of the CA Certificates buildpack for two
+// certificates in two parts, with a line on stderr between them.
+func logCAAddedAroundStderr(b *Builder) {
+	out := logging.GetWriterForLevel(b.logger, logging.InfoLevel)
+	fmt.Fprint(out, "[builder]   Added 2 additional CA cert")
+	fmt.Fprintln(logging.GetWriterForLevel(b.logger, logging.ErrorLevel), "[builder] a warning")
+	fmt.Fprint(out, "ificate(s) to system truststore\n")
 }
 
 // TestBuild_CAFileNotAppliedBuildError ensures a failed build returns its own
@@ -697,13 +709,19 @@ func TestBuild_NoCAFileNotChecked(t *testing.T) {
 // including a line written in several parts and an unterminated last line.
 func TestCACertsWatcher(t *testing.T) {
 	var w caCertsWatcher
-	for _, s := range []string{
-		"===> BUILDING\n",
-		"[builder] Paketo Buildpack for CA Certificates 3.10.4\n[builder]   Added 2 additional CA cert",
-		"ificate(s) to system truststore\n",
-		"[builder]   Added 1 additional CA certificate(s) to system truststore",
+	out, errOut := w.stream(), w.stream()
+	for _, c := range []struct {
+		w io.Writer
+		s string
+	}{
+		{out, "===> BUILDING\n"},
+		{out, "[builder] Paketo Buildpack for CA Certificates 3.10.4\n[builder]   Added 2 additional CA cert"},
+		{errOut, "[builder] a warning\n[builder] an unterminated warning"},
+		{out, "ificate(s) to system truststore\n"},
+		{errOut, "\n"},
+		{out, "[builder]   Added 1 additional CA certificate(s) to system truststore"},
 	} {
-		if _, err := w.Write([]byte(s)); err != nil {
+		if _, err := c.w.Write([]byte(c.s)); err != nil {
 			t.Fatal(err)
 		}
 	}
