@@ -187,3 +187,44 @@ func TestConfigVolumesAdd_InvalidType(t *testing.T) {
 		t.Fatalf("expected error to contain 'invalid volume type', got: %v", err)
 	}
 }
+
+// TestConfigVolumesAdd_Examples ensures the commands shown in --help work as
+// written when run from the function's directory.
+func TestConfigVolumesAdd_Examples(t *testing.T) {
+	const prefix = "{{rootCmdUse}} config volumes add "
+
+	ran := 0
+	for _, line := range strings.Split(NewConfigVolumesAddCmd().Example, "\n") {
+		args, ok := strings.CutPrefix(line, prefix)
+		if !ok {
+			continue
+		}
+		ran++
+		t.Run(args, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+
+			root := FromTempDirectory(t)
+			if _, err := fn.New().Init(fn.Function{Runtime: "go", Root: root}); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := NewConfigVolumesAddCmd()
+			cmd.SetArgs(strings.Fields(args))
+			if err := cmd.Execute(); err != nil {
+				t.Fatal(err)
+			}
+
+			f, err := fn.NewFunction(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(f.Run.Volumes) != 1 {
+				t.Fatalf("expected 1 volume, got %d", len(f.Run.Volumes))
+			}
+		})
+	}
+	if ran == 0 {
+		t.Fatal("no examples found")
+	}
+}

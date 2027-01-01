@@ -20,18 +20,18 @@ func config volumes add
 
 ```
 # Add a ConfigMap volume
-func config volumes add --type=configmap --source=my-config --path=/etc/config
+func config volumes add --type=configmap --source=my-config --mount-path=/etc/config
 
 # Add a Secret volume
-func config volumes add --type=secret --source=my-secret --path=/etc/secret
+func config volumes add --type=secret --source=my-secret --mount-path=/etc/secret
 
 # Add a PersistentVolumeClaim volume
-func config volumes add --type=pvc --source=my-pvc --path=/data
-func config volumes add --type=pvc --source=my-pvc --path=/data --read-only
+func config volumes add --type=pvc --source=my-pvc --mount-path=/data
+func config volumes add --type=pvc --source=my-pvc --mount-path=/data --read-only
 
 # Add an EmptyDir volume
-func config volumes add --type=emptydir --path=/tmp/cache
-func config volumes add --type=emptydir --path=/tmp/cache --size=1Gi --medium=Memory
+func config volumes add --type=emptydir --mount-path=/tmp/cache
+func config volumes add --type=emptydir --mount-path=/tmp/cache --size=1Gi --medium=Memory
 ```
 
 ### Options
