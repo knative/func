@@ -26,8 +26,8 @@ var (
 	// image built for that StepAction fits.
 	GitInitImage = "ghcr.io/tektoncd/github.com/tektoncd/pipeline/cmd/git-init:v0.40.2"
 	// BashImage runs the prepare and results steps of the buildpack task. It
-	// is the AWS mirror of the Docker official image, not docker.io.
-	BashImage = "public.ecr.aws/docker/library/bash:5.1"
+	// is Google's mirror of the Docker official image, not docker.io.
+	BashImage = "mirror.gcr.io/library/bash:5.1"
 	// BuildahImage runs the build step of the s2i task. hack/images.sh reads
 	// it through make buildah-image.
 	BuildahImage = "quay.io/buildah/stable:v1.46.1-immutable"

@@ -19,10 +19,9 @@ import (
 	fn "knative.dev/func/pkg/functions"
 )
 
-// pythonBaseRepo holds the python base images. It is the AWS mirror of the
-// Docker official images, so builds do not pull from docker.io and are not
-// subject to its rate limits. See issue #2720.
-const pythonBaseRepo = "public.ecr.aws/docker/library/python"
+// pythonBaseRepo holds the python base images: Google's mirror of the Docker
+// official image, with the same digests as docker.io. See issue #2720.
+const pythonBaseRepo = "mirror.gcr.io/library/python"
 
 var defaultPythonBase = pythonBaseRepo + ":3.13-slim"
 
