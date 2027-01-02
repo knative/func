@@ -735,6 +735,12 @@ func Interpolate(ee []Env) (map[string]string, error) {
 	for _, e := range ee {
 		// Assert non-nil name.
 		if e.Name == nil {
+			// An entry importing all keys of a Secret or ConfigMap has no
+			// name.  Those keys are only known to the cluster.
+			if e.Value != nil && (regWholeSecret.MatchString(*e.Value) || regWholeConfigMap.MatchString(*e.Value)) {
+				fmt.Fprintf(os.Stderr, "Warning: skipping %v, which is only available when deployed\n", *e.Value)
+				continue
+			}
 			return envs, errors.New("env name may not be nil")
 		}
 		// Nil value indicates the resultant map should not include this env var.
