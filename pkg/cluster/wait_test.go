@@ -3,6 +3,7 @@ package cluster
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // These tests check that each install step waits on workloads, not on
@@ -57,11 +59,19 @@ func waitRolloutArgs(namespace, workload, timeout string) []string {
 	return []string{"rollout", "status", workload, "-n", namespace, "--timeout=" + timeout}
 }
 
-func TestInstallLoadBalancer_WaitsOnWorkloads(t *testing.T) {
+// fakeLoadBalancerTools returns a config whose kubectl and container engine
+// are both the fake, with a node address for the address pool.
+func fakeLoadBalancerTools(t *testing.T) (ClusterConfig, string) {
+	t.Helper()
 	cfg, logDir := fakeKubectl(t)
 	cfg.Name = "test"
 	cfg.ContainerEngineOverride = cfg.KubectlOverride
 	t.Setenv("FUNC_TEST_FAKE_STDOUT", `[{"NetworkSettings":{"Networks":{"kind":{"IPAddress":"172.18.0.2"}}}}]`)
+	return cfg, logDir
+}
+
+func TestInstallLoadBalancer_WaitsOnWorkloads(t *testing.T) {
+	cfg, logDir := fakeLoadBalancerTools(t)
 
 	var out bytes.Buffer
 	if err := installLoadBalancer(context.Background(), cfg, &out); err != nil {
@@ -76,6 +86,41 @@ func TestInstallLoadBalancer_WaitsOnWorkloads(t *testing.T) {
 		{"container", "inspect", cfg.controlPlaneContainer()}, // the container engine
 		{"apply", "-f", "-"},                                  // address pool
 	})
+}
+
+func TestInstallLoadBalancer_RetriesAddressPool(t *testing.T) {
+	cfg, logDir := fakeLoadBalancerTools(t)
+	t.Setenv("FUNC_TEST_FAKE_FAIL_CALL", "4") // the first address pool apply
+	orig := addressPoolRetryInterval
+	addressPoolRetryInterval = time.Millisecond
+	t.Cleanup(func() { addressPoolRetryInterval = orig })
+
+	var out bytes.Buffer
+	if err := installLoadBalancer(context.Background(), cfg, &out); err != nil {
+		t.Fatalf("installLoadBalancer() error = %v\noutput:\n%s", err, out.String())
+	}
+
+	calls := readRecordedKubectlCalls(t, logDir)
+	if len(calls) != 6 {
+		t.Fatalf("expected 6 calls, the last two the address pool applies, got %d: %+v", len(calls), calls)
+	}
+	if !reflect.DeepEqual(calls[4], calls[5]) {
+		t.Errorf("retry = %+v, want the refused apply again: %+v", calls[5], calls[4])
+	}
+}
+
+func TestApplyAddressPool_CancelStopsRetry(t *testing.T) {
+	cfg, _ := fakeKubectl(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	var out bytes.Buffer
+	if err := applyAddressPool(ctx, &out, cfg, "pool"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("applyAddressPool() error = %v, want context.Canceled", err)
+	}
+	if got := strings.Count(out.String(), "Retrying..."); got != 1 {
+		t.Errorf("retried %d times, want it to stop at the first retry", got)
+	}
 }
 
 func TestInstallServing_WaitsOnDeployments(t *testing.T) {

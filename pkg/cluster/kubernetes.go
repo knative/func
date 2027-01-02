@@ -126,12 +126,38 @@ func installLoadBalancer(ctx context.Context, cfg ClusterConfig, out io.Writer) 
 	fmt.Fprintln(out, "Setting up address pool.")
 	manifest := fmt.Sprintf(metalLBPoolTemplate, addrYAML)
 
-	if err := applyManifest(ctx, out, cfg, manifest); err != nil {
+	if err := applyAddressPool(ctx, out, cfg, manifest); err != nil {
 		return fmt.Errorf("configuring metallb address pool: %w", err)
 	}
 
 	success(out, "Loadbalancer", time.Since(start))
 	return nil
+}
+
+// addressPoolAttempts and addressPoolRetryInterval bound the address pool
+// apply, as in hack/cluster.sh. The interval is a variable so that tests can
+// shorten it.
+const addressPoolAttempts = 30
+
+var addressPoolRetryInterval = 5 * time.Second
+
+// applyAddressPool applies the MetalLB address pool. MetalLB's webhook can
+// refuse or time out for a while after its workloads are Available, so retry
+// until it accepts the pool.
+func applyAddressPool(ctx context.Context, out io.Writer, cfg ClusterConfig, manifest string) error {
+	for attempt := 1; ; attempt++ {
+		err := applyManifest(ctx, out, cfg, manifest)
+		if err == nil {
+			return nil
+		}
+		if attempt == addressPoolAttempts {
+			return fmt.Errorf("giving up after %d attempts: %w", attempt, err)
+		}
+		fmt.Fprintln(out, "Retrying...")
+		if err := wait(ctx, addressPoolRetryInterval); err != nil {
+			return err
+		}
+	}
 }
 
 // getKindNodeIPs inspects the kind control-plane container to extract its
