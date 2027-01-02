@@ -669,7 +669,12 @@ func (r *Repository) Template(runtimeName, name string) (t Template, err error) 
 			return t, nil
 		}
 	}
-	return nil, ErrTemplateNotFound
+	names := make([]string, 0, len(runtime.Templates))
+	for _, t := range runtime.Templates {
+		names = append(names, t.Name())
+	}
+	return nil, fmt.Errorf("%w: %q for runtime %q%s",
+		ErrTemplateNotFound, name, runtimeName, availableNames(names))
 }
 
 // Templates returns the set of all templates for a given runtime.
@@ -693,7 +698,20 @@ func (r *Repository) Runtime(name string) (runtime Runtime, err error) {
 			return runtime, err
 		}
 	}
-	return Runtime{}, ErrRuntimeNotFound
+	names := make([]string, 0, len(r.Runtimes))
+	for _, runtime := range r.Runtimes {
+		names = append(names, runtime.Name)
+	}
+	return Runtime{}, fmt.Errorf("%w: %q%s", ErrRuntimeNotFound, name, availableNames(names))
+}
+
+// availableNames formats names for a not-found error, or returns "" if there
+// are none.
+func availableNames(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (available: %s)", strings.Join(names, ", "))
 }
 
 // Write all files in the repository to the given path.

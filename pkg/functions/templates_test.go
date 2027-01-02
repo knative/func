@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -236,6 +237,10 @@ func TestTemplates_InvalidErrors(t *testing.T) {
 	})
 	if !errors.Is(err, fn.ErrRuntimeNotFound) {
 		t.Fatalf("Expected ErrRuntimeNotFound, got %v", err)
+	}
+	// The error names the runtimes that are available.
+	if !strings.Contains(err.Error(), "python") {
+		t.Fatalf("Expected the available runtimes in the error, got %v", err)
 	}
 	os.Remove(filepath.Join(root, ".gitignore"))
 
