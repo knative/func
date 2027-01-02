@@ -187,7 +187,9 @@ func (b *Builder) Build(ctx context.Context, f fn.Function, platforms []fn.Platf
 		// Note: .func/build is allowed through (scaffolding for go/python), but
 		// other .func subdirs (blob-cache, built-hash, etc.) are excluded to
 		// avoid bloating the tar and leaking local metadata.
-		ExcludeRegExp: "(^|/)\\.git|\\.env|\\.func/(blob-cache|built-hash|built-image|built\\.log|local\\.yaml)|node_modules(/|$)",
+		// Note: this is matched against absolute paths. Only names that start or
+		// end with .env are excluded, as config.env.js is a regular source file.
+		ExcludeRegExp: "(^|/)\\.git|(^|/)\\.env|\\.env$|\\.func/(blob-cache|built-hash|built-image|built\\.log|local\\.yaml)|node_modules(/|$)",
 	}
 
 	// Tell S2I where to find the assemble script written by Scaffolder.
