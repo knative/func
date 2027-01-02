@@ -3,8 +3,6 @@ package docker
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +23,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/partial"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	types2 "github.com/google/go-containerregistry/pkg/v1/types"
+	"github.com/moby/moby/api/pkg/authconfig"
+	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 	"github.com/moby/moby/client/pkg/jsonmessage"
 	"golang.org/x/term"
@@ -221,20 +221,15 @@ func (n *Pusher) daemonPush(ctx context.Context, f fn.Function, credentials oci.
 	}
 	defer cli.Close()
 
-	authConfig := struct {
-		Username string `json:"username,omitempty"`
-		Password string `json:"password,omitempty"`
-	}{
+	registryAuth, err := authconfig.Encode(registry.AuthConfig{
 		Username: credentials.Username,
 		Password: credentials.Password,
-	}
-
-	b, err := json.Marshal(&authConfig)
+	})
 	if err != nil {
 		return "", err
 	}
 
-	opts := client.ImagePushOptions{RegistryAuth: base64.StdEncoding.EncodeToString(b)}
+	opts := client.ImagePushOptions{RegistryAuth: registryAuth}
 
 	r, err := cli.ImagePush(ctx, f.Build.Image, opts)
 	if err != nil {
