@@ -119,6 +119,16 @@ jobs:
           repository: ${{ env.MIDDLEWARE_REPOSITORY }}
           ref: ${{ inputs.middleware-ref || 'main' }}
           path: middleware
+      - name: Show the Commits under Test
+        # On the run's summary page and in this step's log. On a pull request
+        # a commit is GitHub's merge of it into main; its title names both.
+        run: |
+          for dir in . ../middleware; do
+            url="$(git -C "$dir" remote get-url origin)"
+            commit="$(git -C "$dir" log -1 --format=%H)"
+            title="$(git -C "$dir" log -1 --format=%s)"
+            echo "- ${url#https://github.com/} [${commit}](${url}/commit/${commit}) ${title}"
+          done | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: knative/actions/setup-go@main
         with:
           cache-dependency-path: func/go.sum
