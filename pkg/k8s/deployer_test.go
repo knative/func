@@ -2475,3 +2475,54 @@ func TestGenerateServiceLeavesNetworkFieldsUnset(t *testing.T) {
 		t.Errorf("expected nil IPFamilyPolicy on newly generated service, got %v", svc.Spec.IPFamilyPolicy)
 	}
 }
+
+// Test_AppendKafkaEnvs_EscapesDollar ensures inline run.kafka values reach the
+// sidecar as given: Kubernetes expands $(NAME) and turns $$ into $ in a
+// literal env var value.
+func Test_AppendKafkaEnvs_EscapesDollar(t *testing.T) {
+	const d = "$(FUNC_DOLLAR)"
+	tests := []struct{ value, want string }{
+		{"password", "password"},
+		{"pa$word", "pa$word"}, // a lone $ is not special
+		{"secret$", "secret$"},
+		{"pa$$word", "pa" + d + d + "word"},
+		{"pw$$", "pw" + d + d},
+		{"pw$(", "pw" + d + "("},
+		{"x$(KAFKA_TOPIC)", "x" + d + "(KAFKA_TOPIC)"},
+		{"a$b$$", "a" + d + "b" + d + d},
+	}
+	for _, tt := range tests {
+		t.Run(tt.value, func(t *testing.T) {
+			secrets, configMaps := sets.New[string](), sets.New[string]()
+			envs, err := AppendKafkaEnvs(nil, &fn.KafkaConfig{
+				Brokers:          "broker:9092",
+				Topic:            "orders",
+				ConsumerGroup:    tt.value,
+				SecurityProtocol: "SASL_PLAINTEXT",
+				SASL:             &fn.KafkaSASL{User: tt.value, Password: tt.value},
+			}, &secrets, &configMaps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, e := range envs {
+				got[e.Name] = e.Value
+			}
+			for _, name := range []string{"KAFKA_CONSUMER_GROUP", "KAFKA_SASL_USER", "KAFKA_SASL_PASSWORD"} {
+				if got[name] != tt.want {
+					t.Errorf("%s = %q, want %q", name, got[name], tt.want)
+				}
+			}
+
+			// FUNC_DOLLAR is only added when used, and must come first: a
+			// reference to a variable defined later is not expanded.
+			if tt.want == tt.value {
+				if v, ok := got["FUNC_DOLLAR"]; ok {
+					t.Errorf("unexpected FUNC_DOLLAR = %q", v)
+				}
+			} else if envs[0].Name != "FUNC_DOLLAR" || envs[0].Value != "$" {
+				t.Errorf("first env = %+v, want FUNC_DOLLAR=$", envs[0])
+			}
+		})
+	}
+}
