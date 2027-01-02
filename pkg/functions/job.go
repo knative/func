@@ -3,7 +3,6 @@ package functions
 import (
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -95,7 +94,7 @@ func cleanupJobDirs(j *Job) error {
 		if _, err := strconv.Atoi(d.Name()); err != nil {
 			continue // ignore directories that aren't integers (ports)
 		}
-		ln, err := net.Listen("tcp", ":"+d.Name())
+		ln, err := listenAllInterfaces(d.Name())
 		if err != nil {
 			continue // ignore if we can't bind to the port (running or invalid port)
 		}
