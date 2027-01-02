@@ -196,6 +196,25 @@ func Test_Interpolate(t *testing.T) {
 	}
 }
 
+// Test_Interpolate_WholeReference ensures that an entry importing all keys of a
+// Secret or ConfigMap does not stop the other values from being interpolated.
+func Test_Interpolate_WholeReference(t *testing.T) {
+	name, value := "NAME", "value"
+	secret, configMap := "{{ secret:s }}", "{{ configMap:c }}"
+
+	got, err := fn.Interpolate([]fn.Env{{Value: &secret}, {Value: &configMap}, {Name: &name, Value: &value}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[name] != value {
+		t.Fatalf("unexpected result: %v", got)
+	}
+
+	if _, err = fn.Interpolate([]fn.Env{{Value: &value}}); err == nil {
+		t.Fatal("expected an error for a nameless literal value")
+	}
+}
+
 // TestFunction_MarshallingError check that the correct error gets reported back to the
 // user if the function that is being loaded is failing marshalling and cannot be migrated
 func TestFunction_MarshallingError(t *testing.T) {
