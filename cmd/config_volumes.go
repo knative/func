@@ -67,18 +67,18 @@ in the current directory or from the directory specified with --path.
 For non-interactive usage, use flags to specify the volume type and configuration.
 `,
 		Example: `# Add a ConfigMap volume
-{{rootCmdUse}} config volumes add --type=configmap --source=my-config --path=/etc/config
+{{rootCmdUse}} config volumes add --type=configmap --source=my-config --mount-path=/etc/config
 
 # Add a Secret volume
-{{rootCmdUse}} config volumes add --type=secret --source=my-secret --path=/etc/secret
+{{rootCmdUse}} config volumes add --type=secret --source=my-secret --mount-path=/etc/secret
 
 # Add a PersistentVolumeClaim volume
-{{rootCmdUse}} config volumes add --type=pvc --source=my-pvc --path=/data
-{{rootCmdUse}} config volumes add --type=pvc --source=my-pvc --path=/data --read-only
+{{rootCmdUse}} config volumes add --type=pvc --source=my-pvc --mount-path=/data
+{{rootCmdUse}} config volumes add --type=pvc --source=my-pvc --mount-path=/data --read-only
 
 # Add an EmptyDir volume
-{{rootCmdUse}} config volumes add --type=emptydir --path=/tmp/cache
-{{rootCmdUse}} config volumes add --type=emptydir --path=/tmp/cache --size=1Gi --medium=Memory`,
+{{rootCmdUse}} config volumes add --type=emptydir --mount-path=/tmp/cache
+{{rootCmdUse}} config volumes add --type=emptydir --mount-path=/tmp/cache --size=1Gi --medium=Memory`,
 		SuggestFor: []string{"ad", "create", "insert", "append"},
 		PreRunE:    bindEnv("path", "verbose", "type", "source", "mount-path", "read-only", "size", "medium"),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
