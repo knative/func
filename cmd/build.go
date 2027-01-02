@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/AlecAivazis/survey/v2"
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/ory/viper"
 	"github.com/spf13/cobra"
 	"knative.dev/func/pkg/builders"
@@ -418,6 +419,14 @@ func (c buildConfig) Validate(cmd *cobra.Command) (err error) {
 	// Simply reject if both are explicitly provided - user should choose one or the other
 	if cmd.Flags().Changed("image") && cmd.Flags().Changed("registry") {
 		return fn.ErrConflictingImageAndRegistry
+	}
+
+	// Reject a malformed --image here: the host builder does not parse it, so
+	// the build would succeed and the value would be saved.
+	if c.Image != "" {
+		if _, err = name.ParseReference(c.Image); err != nil {
+			return
+		}
 	}
 
 	// Platform is only supported with the S2I and Pack builders
