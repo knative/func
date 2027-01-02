@@ -85,3 +85,80 @@ func TestExtract_SymlinkInside(t *testing.T) {
 		t.Fatalf("expected real/f.txt with %q, got %q, %v", "inside", b, err)
 	}
 }
+
+// onFirstRead calls f before the first read from r.
+type onFirstRead struct {
+	r io.Reader
+	f func()
+}
+
+func (o *onFirstRead) Read(p []byte) (int, error) {
+	if o.f != nil {
+		o.f()
+		o.f = nil
+	}
+	return o.r.Read(p)
+}
+
+// TestExtract_CreatesThroughRoot ensures each way Extract creates something
+// (parent directory, file, directory, symlink) goes through the os.Root on
+// destDir.
+//
+// An archive alone can not tell them apart: the parent is ensured first, so
+// an escaping symlink is refused there and the other three are not reached.
+// Here destDir is moved away once Extract has opened it, and an empty
+// directory takes its place. The os.Root follows the directory it opened,
+// while a create by path ends up in the new one.
+func TestExtract_CreatesThroughRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("an open directory can not be moved on Windows")
+	}
+	tests := []struct {
+		name  string
+		entry entry
+		want  string
+		typ   os.FileMode
+	}{
+		{"parent directory", entry{name: "parent/f.txt", typ: tar.TypeReg}, "parent", os.ModeDir},
+		{"file", entry{name: "f.txt", typ: tar.TypeReg}, "f.txt", 0},
+		{"directory", entry{name: "dir/", typ: tar.TypeDir}, "dir", os.ModeDir},
+		{"symlink", entry{name: "link", link: "f.txt", typ: tar.TypeSymlink}, "link", os.ModeSymlink},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base := t.TempDir()
+			dest := filepath.Join(base, "dest")
+			moved := filepath.Join(base, "moved")
+			if err := os.Mkdir(dest, 0755); err != nil {
+				t.Fatal(err)
+			}
+			input := &onFirstRead{r: archive(t, tt.entry), f: func() {
+				if err := os.Rename(dest, moved); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(dest, 0755); err != nil {
+					t.Fatal(err)
+				}
+			}}
+
+			if err := tarutil.Extract(input, dest); err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+
+			des, err := os.ReadDir(dest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(des) != 0 {
+				t.Errorf("%q was created by path, not through the os.Root", des[0].Name())
+			}
+			fi, err := os.Lstat(filepath.Join(moved, tt.want))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fi.Mode().Type() != tt.typ {
+				t.Errorf("expected type %v, got %v", tt.typ, fi.Mode().Type())
+			}
+		})
+	}
+}
