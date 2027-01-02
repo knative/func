@@ -161,6 +161,11 @@ func (d *Describer) Describe(ctx context.Context, name, namespace string) (fn.In
 		}
 	}
 
+	subscriptions, err := k8s.ListSubscriptions(ctx, name, namespace, routes)
+	if err != nil {
+		return fn.Instance{}, err
+	}
+
 	description := fn.Instance{
 		Name:      name,
 		Namespace: namespace,
@@ -176,6 +181,8 @@ func (d *Describer) Describe(ctx context.Context, name, namespace string) (fn.In
 		Revision:   commit,
 		Generation: deployment.Generation,
 		Ready:      strings.ToLower(string(ready)),
+
+		Subscriptions: subscriptions,
 	}
 
 	return description, nil
