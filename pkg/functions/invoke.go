@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strings"
 	"time"
 
 	cloudevents "github.com/cloudevents/sdk-go/v2"
@@ -163,39 +165,73 @@ func invocationRoute(ctx context.Context, c *Client, f Function, target string) 
 	}
 }
 
-// sendEvent to the route populated with data in the invoke message.
-func sendEvent(ctx context.Context, route string, m InvokeMessage, t http.RoundTripper, verbose bool) (resp string, err error) {
+// extensionNameRE matches CloudEvents v1.0 specification naming rules for extension attributes.
+var extensionNameRE = regexp.MustCompile(`^[a-z0-9]+$`)
+
+var reservedCloudEventAttributes = map[string]struct{}{
+	"id":              {},
+	"source":          {},
+	"type":            {},
+	"datacontenttype": {},
+	"dataschema":      {},
+	"specversion":     {},
+	"subject":         {},
+	"time":            {},
+}
+
+// newCloudEvent builds a CloudEvent populated with attributes and extensions from m.
+func newCloudEvent(m InvokeMessage) (cloudevents.Event, error) {
+	if m.ID == "" {
+		m.ID = uuid.NewString()
+	}
 	event := cloudevents.NewEvent()
 	event.SetID(m.ID)
 	event.SetSource(m.Source)
 	event.SetType(m.Type)
 	for k, v := range m.Extensions {
+		if _, reserved := reservedCloudEventAttributes[strings.ToLower(k)]; reserved {
+			return cloudevents.Event{}, fmt.Errorf("invalid extension %q: reserved CloudEvents context attribute", k)
+		}
+		if !extensionNameRE.MatchString(k) {
+			return cloudevents.Event{}, fmt.Errorf("invalid extension %q: name must consist of lower-case letters (a-z) or digits (0-9)", k)
+		}
 		event.SetExtension(k, v)
 	}
-	err = event.SetData(m.ContentType, (m.Data))
+	return event, nil
+}
+
+func requestCloudEvent(ctx context.Context, client cloudevents.Client, route string, event cloudevents.Event, verbose bool) (string, error) {
+	if verbose {
+		fmt.Printf("Sending event\n%v", event)
+		// note event's stringification already includes a trailing linebreak.
+	}
+
+	evt, result := client.Request(cloudevents.ContextWithTarget(ctx, route), event)
+	if cloudevents.IsUndelivered(result) {
+		return "", fmt.Errorf("unable to invoke: %v", result)
+	}
+	if evt != nil {
+		return evt.String(), nil
+	}
+	return "", nil
+}
+
+// sendEvent to the route populated with data in the invoke message.
+func sendEvent(ctx context.Context, route string, m InvokeMessage, t http.RoundTripper, verbose bool) (string, error) {
+	event, err := newCloudEvent(m)
 	if err != nil {
+		return "", err
+	}
+	if err := event.SetData(m.ContentType, m.Data); err != nil {
 		return "", fmt.Errorf("cannot set data: %w", err)
 	}
 	c, err := cloudevents.NewClientHTTP(
 		cloudevents.WithTarget(route),
 		cloudevents.WithRoundTripper(t))
 	if err != nil {
-		return
+		return "", err
 	}
-
-	if verbose {
-		fmt.Printf("Sending event\n%v", event)
-		// note event's stringification already includes a trailing linebreak.
-	}
-
-	evt, result := c.Request(cloudevents.ContextWithTarget(ctx, route), event)
-	if cloudevents.IsUndelivered(result) {
-		err = fmt.Errorf("unable to invoke: %v", result)
-	} else if evt != nil { // Check for nil in case no event is returned
-		resp = evt.String()
-	}
-
-	return
+	return requestCloudEvent(ctx, c, route, event, verbose)
 }
 
 // sendGetEvent sends a GET event as a cloudEvent. Normally, this is not the
@@ -208,18 +244,11 @@ func sendEvent(ctx context.Context, route string, m InvokeMessage, t http.RoundT
 // Since this is not the case for GET request, we need to specify custom protocol
 // and use a slightly different client resulting in a slightly different
 // function all together.
-func sendGetEvent(ctx context.Context, route string, m InvokeMessage, t http.RoundTripper, verbose bool) (resp string, err error) {
-	if m.ID == "" {
-		// we're using a different Client function, we need to create an ID.
-		// ce.NewClientHTTP() sets ID if not present, ce.NewClient() doesn't
-		m.ID = uuid.NewString()
+func sendGetEvent(ctx context.Context, route string, m InvokeMessage, t http.RoundTripper, verbose bool) (string, error) {
+	event, err := newCloudEvent(m)
+	if err != nil {
+		return "", err
 	}
-
-	// construct the event
-	event := cloudevents.NewEvent()
-	event.SetID(m.ID)
-	event.SetSource(m.Source)
-	event.SetType(m.Type)
 	event.SetDataContentType(m.ContentType)
 
 	if verbose {
@@ -229,25 +258,14 @@ func sendGetEvent(ctx context.Context, route string, m InvokeMessage, t http.Rou
 	// create http protocol with GET method
 	protocol, err := cehttp.New(cehttp.WithRoundTripper(t), cehttp.WithMethod("GET"))
 	if err != nil {
-		return
+		return "", err
 	}
 
 	c, err := cloudevents.NewClient(protocol)
 	if err != nil {
-		return
+		return "", err
 	}
-
-	if verbose {
-		fmt.Printf("Sending event\n%v", event)
-	}
-
-	evt, result := c.Request(cloudevents.ContextWithTarget(ctx, route), event)
-	if cloudevents.IsUndelivered(result) {
-		err = fmt.Errorf("unable to invoke: %v", result)
-	} else if evt != nil { // Check for nil in case no event is returned
-		resp = evt.String()
-	}
-	return
+	return requestCloudEvent(ctx, c, route, event, verbose)
 }
 
 // sendPost to the route populated with data in the invoke message.
