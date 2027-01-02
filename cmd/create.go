@@ -71,6 +71,7 @@ EXAMPLES
 	  $ {{.Name}} create -l go -t cloudevents myfunc
 		`,
 		SuggestFor: []string{"vreate", "creaet", "craete", "new"},
+		Args:       cobra.MaximumNArgs(1),
 		PreRunE:    bindEnv("language", "template", "repository", "confirm", "verbose", "path"),
 		Aliases:    []string{"init"},
 		RunE: func(cmd *cobra.Command, args []string) error {
