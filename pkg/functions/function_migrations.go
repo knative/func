@@ -36,6 +36,13 @@ func (f Function) Migrate() (migrated Function, err error) {
 // content of its func.yaml) is raw. Migrations read the previous structure
 // from raw, so a function needs no working tree to be migrated.
 func (f Function) migrate(raw []byte) (migrated Function, err error) {
+	// semver.New, used below, panics on a string it can not parse.
+	if f.SpecVersion != "" {
+		if _, err = semver.NewVersion(f.SpecVersion); err != nil {
+			return f, fmt.Errorf("invalid specVersion %q: %w", f.SpecVersion, err)
+		}
+	}
+
 	// Return immediately if the function indicates it has already been
 	// migrated.
 	if f.Migrated() {
