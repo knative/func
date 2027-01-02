@@ -87,7 +87,7 @@ func TestTool_Run_AllowedInReadonly(t *testing.T) {
 		return 1, "127.0.0.1", "8080", func() error { return nil }, nil, nil
 	}
 
-	client, _, err := newTestPairCore(t, true, WithProcessStarter(starter))
+	client, _, err := newTestPairCore(t, true, nil, WithProcessStarter(starter))
 	if err != nil {
 		t.Fatal(err)
 	}

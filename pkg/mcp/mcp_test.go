@@ -62,7 +62,7 @@ func TestInstructions(t *testing.T) {
 }
 
 // newTestPairCore is the core logic for creating a ClientSession and Server connected over an in-memory transport.
-func newTestPairCore(t *testing.T, readonly bool, options ...Option) (session *mcp.ClientSession, server *Server, err error) {
+func newTestPairCore(t *testing.T, readonly bool, clientOpts *mcp.ClientOptions, options ...Option) (session *mcp.ClientSession, server *Server, err error) {
 	t.Helper()
 	var (
 		errCh                = make(chan error, 1)
@@ -91,7 +91,7 @@ func newTestPairCore(t *testing.T, readonly bool, options ...Option) (session *m
 	client := mcp.NewClient(&mcp.Implementation{
 		Name:    "test-client",
 		Version: "1.0.0",
-	}, nil)
+	}, clientOpts)
 	session, err = client.Connect(t.Context(), clientTpt, nil)
 	if err != nil {
 		err = fmt.Errorf("client connection failed: %v", err)
@@ -111,12 +111,18 @@ func newTestPairCore(t *testing.T, readonly bool, options ...Option) (session *m
 
 // newTestPairWithReadonly returns a ClientSession and Server with the specified readonly mode.
 func newTestPairWithReadonly(t *testing.T, readonly bool) (*mcp.ClientSession, *Server, error) {
-	return newTestPairCore(t, readonly, WithReadonly(readonly))
+	return newTestPairCore(t, readonly, nil, WithReadonly(readonly))
 }
 
 // newTestPair returns a ClientSession and Server connected over an in-memory transport.
 func newTestPair(t *testing.T, options ...Option) (session *mcp.ClientSession, server *Server, err error) {
-	return newTestPairCore(t, false, options...)
+	return newTestPairCore(t, false, nil, options...)
+}
+
+// newTestPairWithClient is newTestPair with options for the test client,
+// such as a progress notification handler.
+func newTestPairWithClient(t *testing.T, clientOpts *mcp.ClientOptions, options ...Option) (*mcp.ClientSession, *Server, error) {
+	return newTestPairCore(t, false, clientOpts, options...)
 }
 
 // TestBuildArgs verifies that buildArgs constructs the command argument list

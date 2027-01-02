@@ -55,6 +55,10 @@ type executor interface {
 	// which must not be passed as arguments: a process's command line is
 	// readable by other local users (e.g. via ps or /proc/<pid>/cmdline).
 	ExecuteEnv(ctx context.Context, env []string, subcommand string, args ...string) ([]byte, error)
+	// ExecuteStream is Execute, but it also calls onLine with each line of
+	// output (stdout and stderr) as the command writes it, so long commands
+	// such as build and deploy can report progress while they run.
+	ExecuteStream(ctx context.Context, onLine func(string), subcommand string, args ...string) ([]byte, error)
 }
 
 type Option func(*Server)
@@ -282,6 +286,53 @@ func (e defaultExecutor) ExecuteSplit(ctx context.Context, subcommand string, ar
 	cmd.Stderr = &errBuf
 	err = cmd.Run()
 	return outBuf.Bytes(), errBuf.Bytes(), err
+}
+
+func (e defaultExecutor) ExecuteStream(ctx context.Context, onLine func(string), subcommand string, args ...string) ([]byte, error) {
+	cmdParts := buildArgs(e.s.prefix, subcommand, args)
+	cmd := exec.CommandContext(ctx, cmdParts[0], cmdParts[1:]...)
+	// cmd.Dir not set - inherits process working directory which is the current working directory
+	w := &lineWriter{onLine: onLine}
+	// The same writer for both streams: os/exec then never calls Write
+	// from two goroutines at once.
+	cmd.Stdout = w
+	cmd.Stderr = w
+	err := cmd.Run()
+	w.flush()
+	return w.out.Bytes(), err
+}
+
+// lineWriter keeps everything written to it and calls onLine with each
+// complete line, without its line ending.
+type lineWriter struct {
+	out     bytes.Buffer
+	pending []byte
+	onLine  func(string)
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.out.Write(p)
+	w.pending = append(w.pending, p...)
+	for {
+		i := bytes.IndexByte(w.pending, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		w.emit(w.pending[:i])
+		w.pending = w.pending[i+1:]
+	}
+}
+
+// flush reports a last line that had no line ending.
+func (w *lineWriter) flush() {
+	w.emit(w.pending)
+	w.pending = nil
+}
+
+func (w *lineWriter) emit(line []byte) {
+	if l := strings.TrimRight(string(line), "\r"); l != "" {
+		w.onLine(l)
+	}
 }
 
 // buildArgs constructs the ordered argument list for execution.

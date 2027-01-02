@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 
@@ -62,4 +63,26 @@ func validatePath(path string) error {
 		return fmt.Errorf("path must be absolute (the MCP server's working directory is not the user's project root), got %q", path)
 	}
 	return nil
+}
+
+// executeWithProgress runs a subcommand for a tool call. When the client
+// asked for progress (a progress token on the call), each line of output is
+// sent as a progress notification while the command runs. That lets clients
+// which time out silent requests keep waiting on a long build or deploy.
+func (s *Server) executeWithProgress(ctx context.Context, r *mcp.CallToolRequest, subcommand string, args ...string) ([]byte, error) {
+	token := r.Params.GetProgressToken()
+	if token == nil || r.Session == nil {
+		return s.executor.Execute(ctx, subcommand, args...)
+	}
+	var n float64
+	return s.executor.ExecuteStream(ctx, func(line string) {
+		n++
+		// A failed notification must not stop the command; the result
+		// still carries the whole output.
+		_ = r.Session.NotifyProgress(ctx, &mcp.ProgressNotificationParams{
+			ProgressToken: token,
+			Progress:      n,
+			Message:       line,
+		})
+	}, subcommand, args...)
 }

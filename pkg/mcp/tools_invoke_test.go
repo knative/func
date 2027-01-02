@@ -194,7 +194,7 @@ func TestTool_Invoke_Readonly(t *testing.T) {
 		return []byte("OK\n"), nil
 	}
 
-	client, _, err := newTestPairCore(t, true, WithReadonly(true), WithExecutor(executor))
+	client, _, err := newTestPairCore(t, true, nil, WithReadonly(true), WithExecutor(executor))
 	if err != nil {
 		t.Fatal(err)
 	}
