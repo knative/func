@@ -279,6 +279,18 @@ func TestGet_Invalid(t *testing.T) {
 	}
 }
 
+func TestConfigRequiresExactKey(t *testing.T) {
+	cfg := config.Global{Builder: "original"}
+	for _, key := range []string{"build", "", "builder,omitempty"} {
+		if got := config.Get(cfg, key); got != nil {
+			t.Errorf("Get(%q) = %v, want nil", key, got)
+		}
+		if got, err := config.Set(cfg, key, "changed"); err == nil || got != cfg {
+			t.Errorf("Set(%q) = (%+v, %v), want unchanged config and an error", key, got, err)
+		}
+	}
+}
+
 // TestGet_Valid ensures a valid field name returns the value for that field.
 // Name is keyed off the yaml serialization key of the field rather than the
 // (capitalized) exported member name of the struct in order to be consistent
