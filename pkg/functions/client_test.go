@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path"
 	"path/filepath"
@@ -2234,6 +2235,68 @@ func TestClient_Invoke_CloudEvent(t *testing.T) {
 	// Also fail if the mock runner was never invoked.
 	if !runner.RunInvoked {
 		t.Fatal("the runner was not invoked")
+	}
+}
+
+// TestClient_Invoke_CloudEventErrors ensures failed invocations return an error.
+func TestClient_Invoke_CloudEventErrors(t *testing.T) {
+	root, rm := Mktemp(t)
+	defer rm()
+
+	client := fn.New(fn.WithRegistry(TestRegistry))
+	f, err := client.Init(fn.Function{Runtime: TestRuntime, Root: root, Template: "cloudevents"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, method := range []string{"POST", "GET"} {
+		for _, status := range []int{200, 202, 204, 404, 500} {
+			t.Run(fmt.Sprintf("%s %d", method, status), func(t *testing.T) {
+				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(status)
+				}))
+				defer s.Close()
+
+				message := fn.NewInvokeMessage()
+				message.RequestType = method
+				_, _, err := client.Invoke(t.Context(), f.Root, s.URL, message)
+				if status < 300 && err != nil {
+					t.Fatal(err)
+				}
+				if status >= 300 && (err == nil || !strings.Contains(err.Error(), fmt.Sprintf("HTTP %d", status))) {
+					t.Fatalf("expected an HTTP %d error, got %v", status, err)
+				}
+			})
+		}
+		t.Run(method+" 500 with event", func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Ce-Specversion", "1.0")
+				w.Header().Set("Ce-Id", "1")
+				w.Header().Set("Ce-Source", "s")
+				w.Header().Set("Ce-Type", "t")
+				w.WriteHeader(500)
+				_, _ = w.Write([]byte(`{"reason":"database is down"}`))
+			}))
+			defer s.Close()
+
+			message := fn.NewInvokeMessage()
+			message.RequestType = method
+			_, _, err := client.Invoke(t.Context(), f.Root, s.URL, message)
+			if err == nil || !strings.Contains(err.Error(), "HTTP 500") || !strings.Contains(err.Error(), "database is down") {
+				t.Fatalf("expected an HTTP 500 error with the event, got %v", err)
+			}
+		})
+		t.Run(method+" unreachable", func(t *testing.T) {
+			s := httptest.NewServer(http.NotFoundHandler())
+			s.Close()
+
+			message := fn.NewInvokeMessage()
+			message.RequestType = method
+			if _, _, err := client.Invoke(t.Context(), f.Root, s.URL, message); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
 	}
 }
 

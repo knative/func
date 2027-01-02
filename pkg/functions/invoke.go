@@ -189,9 +189,7 @@ func sendEvent(ctx context.Context, route string, m InvokeMessage, t http.RoundT
 	}
 
 	evt, result := c.Request(cloudevents.ContextWithTarget(ctx, route), event)
-	if cloudevents.IsUndelivered(result) {
-		err = fmt.Errorf("unable to invoke: %v", result)
-	} else if evt != nil { // Check for nil in case no event is returned
+	if err = eventError(route, evt, result); err == nil && evt != nil { // Check for nil in case no event is returned
 		resp = evt.String()
 	}
 
@@ -242,12 +240,26 @@ func sendGetEvent(ctx context.Context, route string, m InvokeMessage, t http.Rou
 	}
 
 	evt, result := c.Request(cloudevents.ContextWithTarget(ctx, route), event)
-	if cloudevents.IsUndelivered(result) {
-		err = fmt.Errorf("unable to invoke: %v", result)
-	} else if evt != nil { // Check for nil in case no event is returned
+	if err = eventError(route, evt, result); err == nil && evt != nil { // Check for nil in case no event is returned
 		resp = evt.String()
 	}
 	return
+}
+
+// eventError returns an error if the event was not accepted by the function.
+func eventError(route string, evt *cloudevents.Event, result error) error {
+	var res *cehttp.Result
+	if cloudevents.ResultAs(result, &res) && res.StatusCode > 299 {
+		err := fmt.Errorf("failure invoking '%v' (HTTP %v)", route, res.StatusCode)
+		if evt != nil {
+			err = fmt.Errorf("%w\n%s", err, evt)
+		}
+		return err
+	}
+	if cloudevents.IsUndelivered(result) || cloudevents.IsNACK(result) {
+		return fmt.Errorf("unable to invoke: %v", result)
+	}
+	return nil
 }
 
 // sendPost to the route populated with data in the invoke message.
