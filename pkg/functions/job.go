@@ -63,7 +63,10 @@ func NewJob(f Function, host, port string, errs chan error, onStop func() error,
 // function its virtual environment), and Windows cannot remove the files of a
 // running program.
 func (j *Job) Stop() error {
-	err := j.onStop()
+	var err error
+	if j.onStop != nil {
+		err = j.onStop()
+	}
 	if j.verbose {
 		fmt.Printf("rm %v\n", j.Dir())
 	}
