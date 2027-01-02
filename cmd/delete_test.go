@@ -608,3 +608,70 @@ func TestDelete_ContinuesAfterFailure(t *testing.T) {
 		t.Errorf("attempted %v, want %v", removed, want)
 	}
 }
+
+// TestDelete_ResolveDeleteNames ensures that accepting the derived default in
+// the interactive --confirm prompt, when no name was given on the command
+// line, deletes the function from its local state (no names) rather than
+// switching to the delete-by-name path which targets the active namespace.
+// Regression test for issue #4386.
+func TestDelete_ResolveDeleteNames(t *testing.T) {
+	tests := []struct {
+		name           string
+		explicitNames  []string
+		answer         string
+		derivedDefault string
+		want           []string
+	}{
+		{
+			name:           "accepted default, no explicit name: use local function",
+			explicitNames:  nil,
+			answer:         "hello",
+			derivedDefault: "hello",
+			want:           nil,
+		},
+		{
+			name:           "changed name, no explicit name: delete by name",
+			explicitNames:  nil,
+			answer:         "other",
+			derivedDefault: "hello",
+			want:           []string{"other"},
+		},
+		{
+			name:           "explicit name equal to default: still delete by name",
+			explicitNames:  []string{"hello"},
+			answer:         "hello",
+			derivedDefault: "hello",
+			want:           []string{"hello"},
+		},
+		{
+			name:           "multiple names entered: delete by name",
+			explicitNames:  nil,
+			answer:         "foo bar",
+			derivedDefault: "hello",
+			want:           []string{"foo", "bar"},
+		},
+		{
+			name:           "no local function, name entered: delete by name",
+			explicitNames:  nil,
+			answer:         "hello",
+			derivedDefault: "",
+			want:           []string{"hello"},
+		},
+		{
+			name:           "accepted default with surrounding spaces: use local function",
+			explicitNames:  nil,
+			answer:         "  hello  ",
+			derivedDefault: "hello",
+			want:           nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := resolveDeleteNames(tt.explicitNames, tt.answer, tt.derivedDefault)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("resolveDeleteNames(%v, %q, %q) = %v, want %v",
+					tt.explicitNames, tt.answer, tt.derivedDefault, got, tt.want)
+			}
+		})
+	}
+}

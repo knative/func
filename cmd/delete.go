@@ -177,12 +177,13 @@ func (c deleteConfig) Prompt() (deleteConfig, error) {
 	}
 
 	dc := c
+	defaultName := deriveName(strings.Join(c.Names, " "), c.Path)
 	var qs = []*survey.Question{
 		{
 			Name: "name",
 			Prompt: &survey.Input{
 				Message: "Function names to remove (space-separated):",
-				Default: deriveName(strings.Join(c.Names, " "), c.Path)},
+				Default: defaultName},
 			Validate: func(val interface{}) error {
 				if err := survey.Required(strings.TrimSpace(val.(string))); err != nil {
 					return err
@@ -213,8 +214,26 @@ func (c deleteConfig) Prompt() (deleteConfig, error) {
 		return dc, err
 	}
 
-	dc.Names = strings.Fields(answers.Name)
+	dc.Names = resolveDeleteNames(c.Names, answers.Name, defaultName)
 	dc.All = answers.All
 
 	return dc, err
+}
+
+// resolveDeleteNames decides which function names to delete after the
+// interactive --confirm prompt.
+//
+// When the command was invoked without any explicit names and the user
+// accepts the derived default (the name of the function at --path), no names
+// are returned so that runDelete deletes that function from its local state,
+// honoring its own deployed namespace and updating func.yaml. Returning the
+// accepted default as a name instead would switch runDelete to the
+// delete-by-name path, which targets the active namespace rather than the
+// namespace the function is deployed in. See issue #4386.
+func resolveDeleteNames(explicitNames []string, answer, derivedDefault string) []string {
+	if len(explicitNames) == 0 && derivedDefault != "" &&
+		strings.TrimSpace(answer) == derivedDefault {
+		return nil
+	}
+	return strings.Fields(answer)
 }
