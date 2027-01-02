@@ -108,6 +108,9 @@ func runTemplates(cmd *cobra.Command, args []string, newClient ClientFactory) (e
 		if err != nil {
 			return err
 		}
+		if len(templates) == 0 {
+			return fmt.Errorf("%w: %q", fn.ErrRuntimeNotFound, args[0])
+		}
 		if cfg.JSON {
 			s, err := json.MarshalIndent(templates, "", "  ")
 			if err != nil {
