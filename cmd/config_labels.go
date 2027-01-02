@@ -143,6 +143,9 @@ directory or from the directory specified with --path.
 						labels = append(labels, v)
 					}
 				}
+				if len(labels) == len(function.Deploy.Labels) {
+					return fmt.Errorf("no label found with name: %s", name)
+				}
 				function.Deploy.Labels = labels
 				return loaderSaver.Save(function)
 			}
