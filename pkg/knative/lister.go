@@ -11,6 +11,7 @@ import (
 	clientservingv1 "knative.dev/client/pkg/serving/v1"
 	"knative.dev/func/pkg/k8s"
 	"knative.dev/func/pkg/k8s/labels"
+	servingapi "knative.dev/serving/pkg/apis/serving/v1"
 	servingv1 "knative.dev/serving/pkg/client/clientset/versioned/typed/serving/v1"
 
 	fn "knative.dev/func/pkg/functions"
@@ -44,8 +45,6 @@ func (l *Lister) List(ctx context.Context, namespace string) ([]fn.ListItem, err
 
 	client := clientservingv1.NewKnServingClient(servingClient, namespace)
 
-	// TODO: shouldn't this list only services for functions (-> having the function.knative.dev/name label)?!?
-
 	lst, err := client.ListServices(ctx)
 	if err != nil {
 		if IsCRDNotFoundError(err) {
@@ -68,7 +67,7 @@ func (l *Lister) List(ctx context.Context, namespace string) ([]fn.ListItem, err
 
 	items := make([]fn.ListItem, 0, len(lst.Items))
 	for _, service := range lst.Items {
-		if !UsesKnativeDeployer(service.Annotations) {
+		if !isFunctionService(service) {
 			continue
 		}
 
@@ -102,6 +101,13 @@ func (l *Lister) List(ctx context.Context, namespace string) ([]fn.ListItem, err
 	}
 
 	return items, nil
+}
+
+func isFunctionService(service servingapi.Service) bool {
+	if service.Labels[labels.FunctionNameKey] == "" {
+		return false
+	}
+	return UsesKnativeDeployer(service.Annotations)
 }
 
 func readyReplicas(ctx context.Context, client servingv1.ServingV1Interface, namespace, revision string) (int, error) {
