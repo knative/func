@@ -3,9 +3,10 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
-	"os/user"
-	"path"
+	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -88,16 +89,17 @@ func CompleteOutputFormatList(cmd *cobra.Command, args []string, toComplete stri
 	return
 }
 
-func CompleteRegistryList(cmd *cobra.Command, args []string, toComplete string) (strings []string, directive cobra.ShellCompDirective) {
+func CompleteRegistryList(cmd *cobra.Command, args []string, toComplete string) (registries []string, directive cobra.ShellCompDirective) {
 	directive = cobra.ShellCompDirectiveError
-	u, err := user.Current()
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return
 	}
-	file, err := os.Open(path.Join(u.HomeDir, ".docker", "config.json"))
+	file, err := os.Open(filepath.Join(home, ".docker", "config.json"))
 	if err != nil {
 		return
 	}
+	defer file.Close()
 	decoder := json.NewDecoder(file)
 	var data map[string]interface{}
 	err = decoder.Decode(&data)
@@ -108,12 +110,48 @@ func CompleteRegistryList(cmd *cobra.Command, args []string, toComplete string) 
 	if !ok {
 		return
 	}
-	strings = make([]string, len(auth))
+	registries = make([]string, 0, len(auth))
+	seen := make(map[string]struct{}, len(auth))
 	for reg := range auth {
-		strings = append(strings, reg)
+		reg = normalizeRegistryKey(reg)
+		if reg == "" {
+			continue
+		}
+		if _, dup := seen[reg]; dup {
+			continue
+		}
+		seen[reg] = struct{}{}
+		if strings.HasPrefix(reg, toComplete) {
+			registries = append(registries, reg)
+		}
 	}
-	directive = cobra.ShellCompDirectiveDefault
+	sort.Strings(registries)
+	directive = cobra.ShellCompDirectiveNoFileComp
 	return
+}
+
+// normalizeRegistryKey converts Docker config.json auth keys (such as
+// "https://index.docker.io/v1/" written by `docker login`) into bare registry
+// references accepted by func's --registry flag.
+func normalizeRegistryKey(reg string) string {
+	reg = strings.TrimSpace(reg)
+	if strings.Contains(reg, "://") {
+		if u, err := url.Parse(reg); err == nil && u.Host != "" {
+			if u.Host == "index.docker.io" || u.Host == "registry-1.docker.io" {
+				return "docker.io"
+			}
+			p := strings.TrimRight(u.Path, "/")
+			if p == "" || p == "/v1" || p == "/v2" {
+				return u.Host
+			}
+			return u.Host + p
+		}
+	}
+	reg = strings.TrimRight(reg, "/")
+	if reg == "index.docker.io" || reg == "index.docker.io/v1" || reg == "registry-1.docker.io" {
+		return "docker.io"
+	}
+	return reg
 }
 
 func CompleteBuilderImageList(cmd *cobra.Command, args []string, complete string) (builderImages []string, directive cobra.ShellCompDirective) {
