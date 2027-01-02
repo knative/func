@@ -121,7 +121,7 @@ func runEnvironment(cmd *cobra.Command, newClient ClientFactory, v *Version) (er
 	var host string
 	cc, err := k8s.GetClientConfig().ClientConfig()
 	if err != nil {
-		fmt.Printf("error getting client config %v\n", err)
+		fmt.Fprintf(cmd.ErrOrStderr(), "error getting client config: %v\n", err)
 	} else {
 		host = cc.Host
 	}
