@@ -6,6 +6,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
@@ -392,12 +395,10 @@ func createHostKeyCallback(hostKeyCallback HostKeyCallback) func(hostPort string
 		}
 		defer f.Close()
 
-		hashhost := knownhosts.HashHostname(host)
-
 		var errs []error
 		scanner := bufio.NewScanner(f)
 		for scanner.Scan() {
-			_, hostPorts, _key, _, _, err := ssh.ParseKnownHosts(scanner.Bytes())
+			marker, hostPorts, _key, _, _, err := ssh.ParseKnownHosts(scanner.Bytes())
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -409,7 +410,11 @@ func createHostKeyCallback(hostKeyCallback HostKeyCallback) func(hostPort string
 					h, p = _h, _p
 				}
 
-				if (h == host || h == hashhost) && port == p {
+				// OpenSSH never hashes @cert-authority/@revoked lines, so a hashed
+				// match on a marked line must not make its key trusted.
+				hashMatch := marker == "" && matchesHashedHost(hp, host, port)
+
+				if (h == host && p == port) || hashMatch {
 					if pubKey.Type() != _key.Type() {
 						errs = append(errs, fmt.Errorf("mismatch in type of a key"))
 						continue
@@ -433,6 +438,29 @@ func createHostKeyCallback(hostKeyCallback HostKeyCallback) func(hostPort string
 
 		return errUnknownServerKey
 	}
+}
+
+// matchesHashedHost reports whether the hashed known_hosts entry
+// ("|1|base64(salt)|base64(HMAC-SHA1(salt, host))") stands for the given host and port.
+// The salt is random for each entry, so the host has to be hashed with the entry's own salt.
+func matchesHashedHost(entry, host, port string) bool {
+	parts := strings.Split(entry, "|")
+	if len(parts) != 4 || parts[0] != "" || parts[1] != "1" {
+		return false
+	}
+	salt, err := base64.StdEncoding.DecodeString(parts[2])
+	if err != nil {
+		return false
+	}
+	hash, err := base64.StdEncoding.DecodeString(parts[3])
+	if err != nil {
+		return false
+	}
+
+	// The port is part of the hashed name unless it is the default one.
+	mac := hmac.New(sha1.New, salt)
+	mac.Write([]byte(knownhosts.Normalize(net.JoinHostPort(host, port))))
+	return hmac.Equal(mac.Sum(nil), hash)
 }
 
 // userHomeDir returns the user's home directory. If $HOME is not set on a
