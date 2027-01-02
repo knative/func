@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -122,6 +123,14 @@ func runFakeKubectl(logDir string, args []string) int {
 		fmt.Fprintf(os.Stderr, "writing record: %v\n", err)
 		return 1
 	}
+	// The fake prints FUNC_TEST_FAKE_STDOUT on every call, so it can stand
+	// in for a command whose output the caller reads, as the container
+	// engine's inspect.
+	fmt.Print(os.Getenv("FUNC_TEST_FAKE_STDOUT"))
+	// FUNC_TEST_FAKE_FAIL_CALL is the call that fails, counted from 0.
+	if os.Getenv("FUNC_TEST_FAKE_FAIL_CALL") == strconv.Itoa(len(entries)) {
+		return 1
+	}
 	return 0
 }
 
@@ -193,7 +202,7 @@ func TestInstallKedaHTTPAddon(t *testing.T) {
 			wantSeq := [][]string{
 				{"apply", "--server-side", "-f", "-"},
 				{"apply", "--server-side", "-f", "-"},
-				{"wait", "deployment", "--all", "--timeout=-1s", "--for=condition=Available", "--namespace", "keda"},
+				waitDeploymentsArgs("keda", "10m"),
 				{"get", "pod", "-n", "keda"},
 			}
 			if len(calls) != len(wantSeq) {

@@ -26,7 +26,7 @@ install_binaries() {
   local root="$(cd "$(dirname "$0")" && pwd)"
   local bin="${root}/bin"
 
-  local kubectl_version=1.33.1
+  local kubectl_version=1.36.7
   local kind_version=0.32.0
   local dapr_version=1.16.0
   local helm_version=3.18.0
@@ -34,7 +34,7 @@ install_binaries() {
   local kn_version=1.18.0
   local jq_version=1.7.1
   local yq_version=4.50.1
-  local act_version=0.2.84
+  local act_version=0.2.88
 
   echo "${blue}Installing binaries${reset}"
   echo "  OS:           ${OS}"

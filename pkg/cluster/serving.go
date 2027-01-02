@@ -12,6 +12,11 @@ import (
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
 
+// knativeReleaseBaseURL is where the Knative Serving, Eventing and
+// net-contour release manifests are downloaded from. Tests point it at a
+// local server.
+var knativeReleaseBaseURL = "https://github.com/knative"
+
 // installServing installs Knative Serving CRDs and core components.
 func installServing(ctx context.Context, cfg ClusterConfig, out io.Writer) error {
 	start := time.Now()
@@ -21,7 +26,7 @@ func installServing(ctx context.Context, cfg ClusterConfig, out io.Writer) error
 	// CRDs
 	err := run(ctx, out, "",
 		cfg.kubectl(), "apply", "--filename",
-		fmt.Sprintf("https://github.com/knative/serving/releases/download/knative-%s/serving-crds.yaml", servingVersion))
+		fmt.Sprintf("%s/serving/releases/download/knative-%s/serving-crds.yaml", knativeReleaseBaseURL, servingVersion))
 	if err != nil {
 		return fmt.Errorf("applying serving CRDs: %w", err)
 	}
@@ -33,16 +38,13 @@ func installServing(ctx context.Context, cfg ClusterConfig, out io.Writer) error
 	}
 
 	// Core
-	url := fmt.Sprintf("https://github.com/knative/serving/releases/download/knative-%s/serving-core.yaml", servingVersion)
+	url := fmt.Sprintf("%s/serving/releases/download/knative-%s/serving-core.yaml", knativeReleaseBaseURL, servingVersion)
 	if err := applyURL(ctx, out, cfg, url); err != nil {
 		return fmt.Errorf("applying serving core: %w", err)
 	}
 
-	err = run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "-l", "!job-name", "-n", "knative-serving", "--timeout=5m")
-	if err != nil {
-		return fmt.Errorf("waiting for serving pods: %w", err)
+	if err := waitDeployments(ctx, out, cfg, "knative-serving", "10m"); err != nil {
+		return fmt.Errorf("waiting for serving core: %w", err)
 	}
 
 	_ = run(ctx, out, "", cfg.kubectl(), "get", "pod", "-A")
@@ -83,7 +85,7 @@ func installContour(ctx context.Context, cfg ClusterConfig, out io.Writer) error
 	fmt.Fprintf(out, "Version: %s\n", contourVersion)
 
 	fmt.Fprintln(out, "Installing a configured Contour.")
-	contourURL := fmt.Sprintf("https://github.com/knative/net-contour/releases/download/knative-%s/contour.yaml", contourVersion)
+	contourURL := fmt.Sprintf("%s/net-contour/releases/download/knative-%s/contour.yaml", knativeReleaseBaseURL, contourVersion)
 	contourYAML, err := httpGet(ctx, contourURL)
 	if err != nil {
 		return fmt.Errorf("downloading contour YAML: %w", err)
@@ -98,12 +100,8 @@ func installContour(ctx context.Context, cfg ClusterConfig, out io.Writer) error
 		return fmt.Errorf("applying contour: %w", err)
 	}
 
-	err = run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "-l", "!job-name",
-		"-n", "contour-external", "--timeout=10m")
-	if err != nil {
-		return fmt.Errorf("waiting for contour pods: %w", err)
+	if err := waitContour(ctx, out, cfg); err != nil {
+		return err
 	}
 
 	fmt.Fprintln(out, "Patching contour to prefer dual-stack")
@@ -115,11 +113,17 @@ func installContour(ctx context.Context, cfg ClusterConfig, out io.Writer) error
 		return fmt.Errorf("patching contour dual-stack: %w", err)
 	}
 
-	err = run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod", "--for=condition=Ready", "-l", "!job-name",
-		"-n", "contour-external", "--timeout=10m")
-	if err != nil {
+	return waitContour(ctx, out, cfg)
+}
+
+// waitContour waits for the contour-external Deployment and envoy
+// DaemonSet.
+func waitContour(ctx context.Context, out io.Writer, cfg ClusterConfig) error {
+	if err := waitDeployments(ctx, out, cfg, "contour-external", "10m"); err != nil {
 		return fmt.Errorf("waiting for contour: %w", err)
+	}
+	if err := waitRollout(ctx, out, cfg, "contour-external", "daemonset/envoy", "10m"); err != nil {
+		return fmt.Errorf("waiting for envoy: %w", err)
 	}
 	return nil
 }
@@ -136,21 +140,17 @@ func installNetworking(ctx context.Context, cfg ClusterConfig, out io.Writer) er
 	}
 
 	fmt.Fprintln(out, "Installing the Knative Contour controller.")
-	netContourURL := fmt.Sprintf("https://github.com/knative/net-contour/releases/download/knative-%s/net-contour.yaml", contourVersion)
+	netContourURL := fmt.Sprintf("%s/net-contour/releases/download/knative-%s/net-contour.yaml", knativeReleaseBaseURL, contourVersion)
 	if err := run(ctx, out, "", cfg.kubectl(), "apply", "-f", netContourURL); err != nil {
 		return fmt.Errorf("applying net-contour: %w", err)
 	}
 
-	err := run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod",
-		"--for=condition=Ready", "-l", "!job-name",
-		"-n", "knative-serving", "--timeout=10m")
-	if err != nil {
-		return fmt.Errorf("waiting for net-contour pods: %w", err)
+	if err := waitDeployments(ctx, out, cfg, "knative-serving", "10m"); err != nil {
+		return fmt.Errorf("waiting for net-contour: %w", err)
 	}
 
 	fmt.Fprintln(out, "Configuring Knative Serving to use Contour.")
-	err = run(ctx, out, "",
+	err := run(ctx, out, "",
 		cfg.kubectl(), "patch", "configmap/config-network",
 		"--namespace", "knative-serving",
 		"--type", "merge",
@@ -167,10 +167,7 @@ func installNetworking(ctx context.Context, cfg ClusterConfig, out io.Writer) er
 		return fmt.Errorf("patching domain-template: %w", err)
 	}
 
-	err = run(ctx, out, "",
-		cfg.kubectl(), "wait", "pod", "--for=condition=Ready", "-l", "!job-name",
-		"-n", "knative-serving", "--timeout=10m")
-	if err != nil {
+	if err := waitDeployments(ctx, out, cfg, "knative-serving", "10m"); err != nil {
 		return fmt.Errorf("waiting for serving: %w", err)
 	}
 

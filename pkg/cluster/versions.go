@@ -1,13 +1,13 @@
 package cluster
 
-// Component versions — Kubernetes and Knative ecosystem components installed
-// into the cluster. Source of truth previously split across
-// hack/component-versions.json and hardcoded values in hack/cluster.sh.
+// Component versions - Kubernetes and Knative ecosystem components installed
+// into the cluster. Keep them in step with the versions CI installs with
+// hack/cluster.sh: hack/component-versions.json, and MetalLB in cluster.sh.
 const (
-	kindNodeVersion      = "v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a"
-	servingVersion       = "v1.21.2"
-	eventingVersion      = "v1.21.2"
-	contourVersion       = "v1.21.1"
+	kindNodeVersion      = "v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5"
+	servingVersion       = "v1.24.2"
+	eventingVersion      = "v1.24.1"
+	contourVersion       = "v1.24.1"
 	tektonVersion        = "v1.1.0"
 	pacVersion           = "v0.35.2"
 	kedaVersion          = "v2.17.0"
@@ -18,8 +18,8 @@ const (
 
 // Tool versions — only tools we download and manage.
 const (
-	kubectlVersion = "1.33.1"
-	kindVersion    = "0.31.0"
+	kubectlVersion = "1.36.7"
+	kindVersion    = "0.32.0"
 	actVersion     = "0.2.88"
 )
 
@@ -27,20 +27,20 @@ const (
 // supported os/arch at kubectlVersion. Update in lockstep with kubectlVersion.
 // Sourced from https://dl.k8s.io/v<version>/bin/<os>/<arch>/kubectl.sha256.
 var kubectlChecksums = map[string]string{
-	"linux/amd64":  "5de4e9f2266738fd112b721265a0c1cd7f4e5208b670f811861f699474a100a3",
-	"linux/arm64":  "d595d1a26b7444e0beb122e25750ee4524e74414bbde070b672b423139295ce6",
-	"darwin/amd64": "8d36a5c66142547ad16e332942fd16a0ca2b3346d9ebaab6c348de2c70d9d875",
-	"darwin/arm64": "8ae6823839993bb2e394c3cf1919748e530642c625dc9100159595301f53bdeb",
+	"linux/amd64":  "b08f96b43904747897fe569b3c51056b00ddfc67847f6db1bf9fe0c9583a2d26",
+	"linux/arm64":  "4e83edb4cc75beae9dc7cfb42be71899d5397a7b6a2384fbe1ae163d4f544aaf",
+	"darwin/amd64": "ca582ece9c1156578698c903ea6c3da015da753b3206e1274cbaa2be86d1545b",
+	"darwin/arm64": "a6d4cd1d1b3806b152595637d3925f9cf349ce40e1809298829aba7670f6d4e9",
 }
 
 // kindChecksums pins the expected SHA-256 of the kind binary for each
 // supported os/arch at kindVersion. Update in lockstep with kindVersion.
 // Sourced from the kind-<os>-<arch>.sha256sum files on the GitHub release.
 var kindChecksums = map[string]string{
-	"linux/amd64":  "eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa",
-	"linux/arm64":  "8e1014e87c34901cc422a1445866835d1e666f2a61301c27e722bdeab5a1f7e4",
-	"darwin/amd64": "a8b3cf77b2ad77aec5bf710d1a2589d9117576132af812885cad41e9dede4d4e",
-	"darwin/arm64": "88bf554fe9da6311c9f8c2d082613c002911a476f6b5090e9420b35d84e70c5c",
+	"linux/amd64":  "50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54",
+	"linux/arm64":  "b92cd615e97585de8ddade28ed5cd7feb4248d717c233eea5b03c37298900f5d",
+	"darwin/amd64": "295ac6d0d634c9819c9907df45e3017d1f13166bd13c3404c45e79f7faa47498",
+	"darwin/arm64": "dca67911095a110c2b5c36e26df6cac860c602033e456c0db47be498cdef1ebb",
 }
 
 // actChecksums pins the expected SHA-256 of the act release tarball for each
