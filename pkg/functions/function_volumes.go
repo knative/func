@@ -98,15 +98,21 @@ func validateVolumes(volumes []Volume) (errors []string) {
 		numVolumes := 0
 		if vol.Secret != nil {
 			numVolumes++
+			if *vol.Secret == "" {
+				errors = append(errors, fmt.Sprintf("volume entry #%d (%s) is missing secret name", i, vol))
+			}
 		}
 
 		if vol.ConfigMap != nil {
 			numVolumes++
+			if *vol.ConfigMap == "" {
+				errors = append(errors, fmt.Sprintf("volume entry #%d (%s) is missing configMap name", i, vol))
+			}
 		}
 
 		if vol.PersistentVolumeClaim != nil {
 			numVolumes++
-			if vol.PersistentVolumeClaim.ClaimName == nil {
+			if vol.PersistentVolumeClaim.ClaimName == nil || *vol.PersistentVolumeClaim.ClaimName == "" {
 				errors = append(errors, fmt.Sprintf("volume entry #%d (%s) is missing claim name", i, vol))
 			}
 		}
@@ -126,6 +132,10 @@ func validateVolumes(volumes []Volume) (errors []string) {
 
 		if vol.Path == nil {
 			errors = append(errors, fmt.Sprintf("volume entry #%d (%s) is missing path field", i, vol))
+		} else if *vol.Path == "" || !path.IsAbs(*vol.Path) {
+			errors = append(errors, fmt.Sprintf("volume entry #%d (%s) has invalid path %q: must be an absolute path starting with '/'", i, vol, *vol.Path))
+		} else if path.Clean(*vol.Path) == "/" {
+			errors = append(errors, fmt.Sprintf("volume entry #%d (%s) has invalid path %q: mount path cannot be root '/'", i, vol, *vol.Path))
 		}
 	}
 
