@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/AlecAivazis/survey/v2"
 	"github.com/ory/viper"
@@ -458,6 +459,9 @@ func runRepositoryRename(_ *cobra.Command, args []string, newClient ClientFactor
 
 	// Confirm (interactive prompt mode)
 	if cfg.Confirm && interactiveTerminal() {
+		if err = checkInstalled(params.Old, repositories); err != nil {
+			return
+		}
 		questions := []*survey.Question{
 			{
 				Name:     "Old",
@@ -465,6 +469,7 @@ func runRepositoryRename(_ *cobra.Command, args []string, newClient ClientFactor
 				Prompt: &survey.Select{
 					Message: "Repository to rename:",
 					Options: repositories,
+					Default: surveySelectDefault(params.Old, repositories),
 				},
 			}, {
 				Name:     "New",
@@ -536,6 +541,9 @@ func runRepositoryRemove(_ *cobra.Command, args []string, newClient ClientFactor
 
 	// Confirm (interactive prompt mode)
 	if cfg.Confirm && interactiveTerminal() {
+		if err = checkInstalled(params.Name, repositories); err != nil {
+			return
+		}
 		questions := []*survey.Question{
 			{
 				Name:     "Name",
@@ -543,6 +551,7 @@ func runRepositoryRemove(_ *cobra.Command, args []string, newClient ClientFactor
 				Prompt: &survey.Select{
 					Message: "Repository to remove:",
 					Options: repositories,
+					Default: surveySelectDefault(params.Name, repositories),
 				},
 			}, {
 				Name: "Sure",
@@ -596,6 +605,16 @@ func installedRepositories(client *fn.Client) ([]string, error) {
 		return []string{}, err
 	}
 	return repositories[1:], nil
+}
+
+// checkInstalled returns an error if name was given and is not one of the
+// installed repositories. The prompts preselect the repository named in the
+// arguments; a name they do not know must not fall back to another repository.
+func checkInstalled(name string, installed []string) error {
+	if name == "" || slices.Contains(installed, name) {
+		return nil
+	}
+	return fmt.Errorf("%w: %q", fn.ErrRepositoryNotFound, name)
 }
 
 // client config
