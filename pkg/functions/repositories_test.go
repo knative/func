@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -389,5 +390,113 @@ func skipIfNoGit(t *testing.T) {
 	_, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("No 'git' found in path. Skipping test.")
+	}
+}
+
+// TestRepositories_PathTraversalRejected ensures Add, Rename, and Remove reject
+// directory traversal, path separators, empty names, and reserved names so
+// operations cannot escape the configured repositories root.
+func TestRepositories_PathTraversalRejected(t *testing.T) {
+	parent := t.TempDir()
+	reposRoot := filepath.Join(parent, "repos")
+	outsideDir := filepath.Join(parent, "outside")
+	if err := os.MkdirAll(reposRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outsideDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(outsideDir, "keep.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a valid repo directory inside reposRoot for Rename tests.
+	if err := os.MkdirAll(filepath.Join(reposRoot, "validrepo"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	client := fn.New(fn.WithRepositoriesPath(reposRoot))
+
+	invalidNames := []string{
+		".",
+		"..",
+		"../outside",
+		"..\\outside",
+		"a/b",
+		"a\\b",
+		" ",
+		"default",
+	}
+
+	for _, name := range invalidNames {
+		t.Run("Remove/"+name, func(t *testing.T) {
+			err := client.Repositories().Remove(name)
+			if err == nil {
+				t.Fatalf("expected error removing %q, got nil", name)
+			}
+			if _, statErr := os.Stat(sentinel); statErr != nil {
+				t.Fatalf("sentinel outside repositories root was affected: %v", statErr)
+			}
+			if _, statErr := os.Stat(reposRoot); statErr != nil {
+				t.Fatalf("repositories root was affected: %v", statErr)
+			}
+		})
+
+		t.Run("RenameFrom/"+name, func(t *testing.T) {
+			if err := client.Repositories().Rename(name, "target"); err == nil {
+				t.Fatalf("expected error renaming from %q, got nil", name)
+			}
+		})
+
+		t.Run("RenameTo/"+name, func(t *testing.T) {
+			if err := client.Repositories().Rename("validrepo", name); err == nil {
+				t.Fatalf("expected error renaming to %q, got nil", name)
+			}
+		})
+
+		t.Run("Add/"+name, func(t *testing.T) {
+			_, err := client.Repositories().Add(name, "file://"+filepath.ToSlash(reposRoot))
+			if err == nil {
+				t.Fatalf("expected error adding %q, got nil", name)
+			}
+		})
+	}
+}
+
+// TestRepositories_AddManifestTraversalRejected ensures a repository whose
+// manifest.yaml declares a traversal or reserved name cannot write outside the
+// repositories root.
+func TestRepositories_AddManifestTraversalRejected(t *testing.T) {
+	parent := t.TempDir()
+	reposRoot := filepath.Join(parent, "repos")
+	srcRepo := filepath.Join(parent, "malicious-src")
+	if err := os.MkdirAll(reposRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(srcRepo, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	client := fn.New(fn.WithRepositoriesPath(reposRoot))
+	uri := "file://" + filepath.ToSlash(srcRepo)
+
+	for _, manifestName := range []string{"../escaped", "..", ".", "sub/dir", "default"} {
+		manifest := "name: " + manifestName + "\n"
+		if err := os.WriteFile(filepath.Join(srcRepo, "manifest.yaml"), []byte(manifest), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err := client.Repositories().Add("", uri)
+		if err == nil {
+			t.Fatalf("expected error for manifest name %q, got nil", manifestName)
+		}
+		if !strings.Contains(err.Error(), "invalid repository name") && !strings.Contains(err.Error(), "reserved") {
+			t.Fatalf("unexpected error for manifest name %q: %v", manifestName, err)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(parent, "escaped")); !os.IsNotExist(err) {
+		t.Fatalf("traversal target directory should not exist outside repositories root")
 	}
 }
