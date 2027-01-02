@@ -178,6 +178,9 @@ in the current directory or from the directory specified with --path.
 					}
 					envs = append(envs, v)
 				}
+				if len(envs) == len(function.Run.Envs) {
+					return fmt.Errorf("no environment variable found with name: %s", name)
+				}
 				function.Run.Envs = envs
 				return loadSaver.Save(function)
 			}
