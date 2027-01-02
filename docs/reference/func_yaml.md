@@ -266,8 +266,8 @@ scaling, idempotency, and troubleshooting, see
   - `skipVerify`: skip broker certificate verification (development only).
 - `sasl`: SASL configuration, required for `SASL_PLAINTEXT` and `SASL_SSL`.
   - `mechanism`: one of `PLAIN`, `SCRAM-SHA-256`, `SCRAM-SHA-512`. Optional; defaults to `PLAIN` when unset.
-  - `user`: SASL username. Supports `{{ secret:name:key }}` and `{{ configMap:name:key }}` syntax, or a plain value.
-  - `password`: SASL password. Supports `{{ secret:name:key }}` and `{{ configMap:name:key }}` syntax, or a plain value (at least for debugging purposes).
+  - `user`: SASL username. Supports `{{ secret:name:key }}`, `{{ configMap:name:key }}`, and `{{ env:NAME }}` syntax, or a plain value. For `{{ env:NAME }}`, `func deploy` and local `func run` read `NAME` from the environment in which the command runs; the variable must be set.
+  - `password`: SASL password. Supports `{{ secret:name:key }}`, `{{ configMap:name:key }}`, and `{{ env:NAME }}` syntax, or a plain value (at least for debugging purposes). For `{{ env:NAME }}`, `func deploy` and local `func run` read `NAME` from the environment in which the command runs; the variable must be set.
 - `delivery`: tunes how the runtime delivers each consumed record to the function. Optional; every field is optional and falls back to the runtime default (see [Delivery tuning](#delivery-tuning) below).
 
 ```yaml
