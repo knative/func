@@ -172,6 +172,9 @@ The scaler sub-keys are deployer-aware: `kpa` holds Knative Pod Autoscaler setti
     - `kafka`: scales based on consumer group lag. Requires [`run.kafka`](#runkafka) to be configured.
       - `lagThreshold`: average consumer lag per partition that triggers scaling up. Default is 10.
       - `activationLagThreshold`: lag below which KEDA keeps replicas at 0 when `scale.min` is 0. Default is 0.
+      - `allowIdleConsumers`: boolean. Allow more replicas than the topic has partitions. KEDA defaults to false. Cannot be combined with `limitToPartitionsWithLag`.
+      - `excludePersistentLag`: boolean. Ignore partitions whose committed offset has not moved since KEDA last read it, so stuck consumers do not keep the function scaled up. KEDA reads it at least every 15 seconds by default, so do not use this for functions that need minutes per record. It does not scale the function to zero. KEDA defaults to false.
+      - `limitToPartitionsWithLag`: boolean. Cap replicas at the number of partitions that have lag. KEDA defaults to false. Cannot be combined with `allowIdleConsumers`.
 
 ```yaml
 scale:
