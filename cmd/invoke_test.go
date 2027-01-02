@@ -18,6 +18,20 @@ import (
 	. "knative.dev/func/pkg/testing"
 )
 
+// TestInvokeDataQuestionWriteAnswer ensures the data prompt answer can be
+// written as a string (regression test for --confirm failing with
+// "Unable to convert from string to type slice").
+func TestInvokeDataQuestionWriteAnswer(t *testing.T) {
+	q := invokeDataQuestion(invokeConfig{})
+	var answer invokeDataAnswer
+	if err := q.WriteAnswer("Data", "hello", &answer); err != nil {
+		t.Fatalf("WriteAnswer error: %v", err)
+	}
+	if answer.Data != "hello" {
+		t.Fatalf("expected data %q, got %q", "hello", answer.Data)
+	}
+}
+
 // TestInvoke command executes the invocation path.
 func TestInvoke(t *testing.T) {
 	root := FromTempDirectory(t)
