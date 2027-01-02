@@ -48,7 +48,7 @@ func TestGitDeploymentOverrides(t *testing.T) {
 				if err := createAndApplyPipelineTemplate(f, "default", nil); err != nil {
 					t.Fatal(err)
 				}
-				if err := createAndApplyPipelineRunTemplate(f, "default", nil, ""); err != nil {
+				if _, err := createAndApplyPipelineRunTemplate(f, "default", nil, ""); err != nil {
 					t.Fatal(err)
 				}
 				want := map[string]string{"applyDeployOverrides": "false", "deployer": "", "serviceAccountName": "", "imagePullSecret": ""}

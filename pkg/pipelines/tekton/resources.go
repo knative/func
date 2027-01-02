@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/rand"
 
 	"knative.dev/func/pkg/builders"
 	"knative.dev/func/pkg/buildpacks"
@@ -67,8 +68,11 @@ func getPipelineName(f fn.Function) string {
 	return fmt.Sprintf("func-%s-%s-%s", shortHash, f.Build.Builder, source)
 }
 
-func getPipelineRunGenerateName(f fn.Function) string {
-	return fmt.Sprintf("%s-run-", getPipelineName(f))
+// getPipelineRunName returns a name for a new PipelineRun of f's build, with a
+// random suffix. The cluster could generate it from a generateName, but
+// manifestival, which creates the run, does not return the name generated.
+func getPipelineRunName(f fn.Function) string {
+	return fmt.Sprintf("%s-run-%s", getPipelineName(f), rand.String(5))
 }
 
 func getPipelinePvcName(f fn.Function) string {

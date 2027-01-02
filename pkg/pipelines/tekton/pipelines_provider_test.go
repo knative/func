@@ -3,12 +3,9 @@ package tekton
 import (
 	"archive/tar"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -16,18 +13,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/manifestival/manifestival"
+	"github.com/manifestival/manifestival/fake"
 	v1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
-	pipelineClient "github.com/tektoncd/pipeline/pkg/client/clientset/versioned/typed/pipeline/v1"
+	faketekton "github.com/tektoncd/pipeline/pkg/client/clientset/versioned/fake"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apiErrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/rest"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
+	"knative.dev/func/pkg/builders"
 	fn "knative.dev/func/pkg/functions"
 	"knative.dev/func/pkg/k8s"
+	fnlabels "knative.dev/func/pkg/k8s/labels"
 	"knative.dev/func/pkg/oci"
+	"knative.dev/pkg/apis"
 )
 
 func TestSourcesAsTarStream(t *testing.T) {
@@ -441,55 +444,160 @@ func TestSourcesAsTarStream_InjectsEffectiveConfig(t *testing.T) {
 	}
 }
 
-// TestFindNewestPipelineRunWithRetry_NotStarted ensures the most recently
-// created run is found wherever a run without a StartTime is in the list. Names
-// are generated, so the API may return the runs in any order.
-func TestFindNewestPipelineRunWithRetry_NotStarted(t *testing.T) {
-	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	run := func(name string, age time.Duration, started bool) v1.PipelineRun {
-		created := metav1.NewTime(base.Add(-age))
-		pr := v1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: created}}
+// TestRunPipelineRun ensures a remote build watches, returns and, when
+// cancelled, deletes the PipelineRun it created, though Tekton has not started
+// it yet, and whatever other runs of the function the namespace holds.
+func TestRunPipelineRun(t *testing.T) {
+	const namespace = "test-ns"
+	f := fn.Function{Name: "my-func", Runtime: "go", Registry: TestRegistry}
+	f.Build.Builder = builders.Pack
+	f.Build.Source.URL = "https://example.com/alice/my-func.git"
+	f.Deploy.Image = "example.com/alice/my-func"
+	labels := map[string]string{fnlabels.FunctionNameKey: f.Name}
+
+	now := time.Now()
+	run := func(name string, created time.Duration, started bool) *v1.PipelineRun {
+		at := metav1.NewTime(now.Add(created))
+		pr := &v1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels, CreationTimestamp: at}}
 		if started {
-			pr.Status.StartTime = &created
+			pr.Status.StartTime = &at
 		}
 		return pr
 	}
-	oldest := run("oldest", 2*time.Hour, true)
-	stuck := run("stuck", time.Hour, false)
-	started := run("newest", 0, true)
-	pending := run("newest", 0, false)
+	// Named to come before the run created in a list, which is in name order.
+	oldest := run("a-oldest", -2*time.Hour, true)
+	stuck := run("b-stuck", -time.Hour, false)
+	concurrent := run("concurrent", time.Second, true)
 
 	tests := []struct {
-		name string
-		runs []v1.PipelineRun
+		name   string
+		others []*v1.PipelineRun
+		cancel bool
 	}{
-		{name: "older run not started, listed first", runs: []v1.PipelineRun{stuck, oldest, started}},
-		{name: "older run not started, listed between", runs: []v1.PipelineRun{oldest, stuck, started}},
-		{name: "newest run not started, listed first", runs: []v1.PipelineRun{pending, oldest}},
-		{name: "newest run not started, listed last", runs: []v1.PipelineRun{oldest, pending}},
+		{name: "no other run"},
+		{name: "older runs, one not started", others: []*v1.PipelineRun{oldest, stuck}},
+		{name: "run of a concurrent build", others: []*v1.PipelineRun{concurrent}},
+		{name: "cancelled", others: []*v1.PipelineRun{oldest, stuck, concurrent}, cancel: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(v1.PipelineRunList{
-					TypeMeta: metav1.TypeMeta{APIVersion: "tekton.dev/v1", Kind: "PipelineRunList"},
-					Items:    tt.runs,
-				})
-			}))
-			t.Cleanup(srv.Close)
-			client, err := pipelineClient.NewForConfig(&rest.Config{Host: srv.URL})
-			if err != nil {
-				t.Fatal(err)
+			ctx := t.Context()
+			client := faketekton.NewSimpleClientset().TektonV1()
+			runs := client.PipelineRuns(namespace)
+			for _, pr := range tt.others {
+				if _, err := runs.Create(ctx, pr, metav1.CreateOptions{}); err != nil {
+					t.Fatal(err)
+				}
 			}
 
-			got, err := findNewestPipelineRunWithRetry(t.Context(), fn.Function{Name: "my-func"}, "test-ns", client)
+			// What manifestival creates goes to the cluster the Tekton client reads.
+			var created string
+			mc := fake.New()
+			mc.Stubs.Create = func(obj *unstructured.Unstructured) error {
+				var pr v1.PipelineRun
+				if err := k8sruntime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, &pr); err != nil {
+					return err
+				}
+				created = pr.Name
+				pr.CreationTimestamp = metav1.NewTime(now)
+				_, err := runs.Create(ctx, &pr, metav1.CreateOptions{})
+				return err
+			}
+			old := manifestivalClient
+			t.Cleanup(func() { manifestivalClient = old })
+			manifestivalClient = func() (manifestival.Client, error) { return mc, nil }
+
+			var watched string
+			got, err := runPipelineRun(ctx, client, f, namespace, labels, "", func(ctx context.Context, name string) error {
+				watched = name
+				if tt.cancel {
+					return context.Canceled
+				}
+				// The run ends while watched.
+				pr, err := runs.Get(ctx, name, metav1.GetOptions{})
+				if err != nil {
+					return err
+				}
+				pr.Status.SetCondition(&apis.Condition{Type: apis.ConditionSucceeded, Status: corev1.ConditionTrue})
+				_, err = runs.UpdateStatus(ctx, pr, metav1.UpdateOptions{})
+				return err
+			})
+
+			if created == "" || watched != created {
+				t.Errorf("watched pipeline run: got %q, want the one created, %q", watched, created)
+			}
+			for _, pr := range tt.others {
+				if _, err := runs.Get(ctx, pr.Name, metav1.GetOptions{}); err != nil {
+					t.Errorf("pipeline run %q of another build: %v", pr.Name, err)
+				}
+			}
+			if tt.cancel {
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("error: got %v, want %v", err, context.Canceled)
+				}
+				if _, err := runs.Get(ctx, created, metav1.GetOptions{}); !apiErrors.IsNotFound(err) {
+					t.Errorf("pipeline run %q after a cancel: got error %v, want not found", created, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if got.Name != "newest" {
-				t.Errorf("pipeline run: got %q, want %q", got.Name, "newest")
+			if got.Name != created {
+				t.Errorf("returned pipeline run: got %q, want %q", got.Name, created)
+			}
+			if c := got.Status.GetCondition(apis.ConditionSucceeded); c == nil || c.Status != corev1.ConditionTrue {
+				t.Errorf("returned pipeline run: got condition %v, want Succeeded as it ended", c)
 			}
 		})
+	}
+}
+
+// TestRunPipelineRun_NameTaken ensures a build whose PipelineRun name is taken
+// fails, and neither updates, watches nor deletes the run which has the name.
+func TestRunPipelineRun_NameTaken(t *testing.T) {
+	f := fn.Function{Name: "my-func", Runtime: "go", Registry: TestRegistry}
+	f.Build.Builder = builders.Pack
+	f.Deploy.Image = "example.com/alice/my-func"
+
+	// The name is random, so this cluster has a run by any name asked for.
+	mc := fake.New()
+	mc.Stubs.Get = func(obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+		taken := &unstructured.Unstructured{}
+		taken.SetGroupVersionKind(obj.GroupVersionKind())
+		taken.SetNamespace(obj.GetNamespace())
+		taken.SetName(obj.GetName())
+		return taken, nil
+	}
+	mc.Stubs.Create = func(obj *unstructured.Unstructured) error {
+		return apiErrors.NewAlreadyExists(v1.Resource("pipelineruns"), obj.GetName())
+	}
+	mc.Stubs.Update = func(obj *unstructured.Unstructured) error {
+		t.Errorf("updated pipeline run %q, which another build created", obj.GetName())
+		return nil
+	}
+	old := manifestivalClient
+	t.Cleanup(func() { manifestivalClient = old })
+	manifestivalClient = func() (manifestival.Client, error) { return mc, nil }
+
+	client := faketekton.NewSimpleClientset()
+	_, err := runPipelineRun(t.Context(), client.TektonV1(), f, "test-ns", nil, "", func(_ context.Context, name string) error {
+		t.Errorf("watched pipeline run %q, which another build created", name)
+		return context.Canceled
+	})
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("error: got %v, want one that says the run already exists", err)
+	}
+	if actions := client.Actions(); len(actions) != 0 {
+		t.Errorf("calls on pipeline runs: got %v, want none", actions)
+	}
+}
+
+// TestGetPipelineRunName_New ensures each build picks a new name for its run:
+// the cluster refuses a name which is taken.
+func TestGetPipelineRunName_New(t *testing.T) {
+	f := fn.Function{Name: "my-func"}
+	if a, b := getPipelineRunName(f), getPipelineRunName(f); a == b {
+		t.Errorf("pipeline run names of two builds: got %q twice", a)
 	}
 }

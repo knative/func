@@ -121,7 +121,7 @@ metadata:
     {{range $key, $value := .Annotations -}}
      "{{$key}}": "{{$value}}"
     {{end}}
-  generateName: {{.PipelineRunName}}
+  name: {{.PipelineRunName}}
 spec:
   params:
     - name: applyDeployOverrides
