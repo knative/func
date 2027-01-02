@@ -144,7 +144,7 @@ func (d *Deployer) Deploy(ctx context.Context, f fn.Function) (fn.DeploymentResu
 	// cannot change its deployer in place: Client.Deploy's switch gate refuses
 	// that and expects the function to be deleted first.
 	if f.Run.Kafka != nil {
-		return fn.DeploymentResult{}, fmt.Errorf("run.kafka is not supported on the knative deployer; the Kafka runtime sidecar is injected only by the raw and keda deployers (keda additionally provides consumer-lag autoscaling). Set deployer: keda (or raw) and redeploy; if this function is already deployed, undeploy it first (func delete), since the deployer cannot be changed in place")
+		return fn.DeploymentResult{}, fmt.Errorf("run.kafka is not supported on the knative deployer; the Kafka runtime sidecar is injected only by the raw and keda deployers. Set deployer: keda with a kafka trigger under scale.keda.triggers, which scales on consumer lag (without one, keda scales on HTTP traffic), or deployer: raw, and redeploy; if this function is already deployed, undeploy it first (func delete), since the deployer cannot be changed in place")
 	}
 
 	// Choosing f.Namespace vs f.Deploy.Namespace:

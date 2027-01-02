@@ -183,7 +183,7 @@ EXAMPLES
 	cmd.Flags().StringP("builder", "b", cfg.Builder,
 		fmt.Sprintf("Builder to use when creating the function's container. Currently supported builders are %s.", KnownBuilders()))
 	cmd.Flags().String("deployer", cfg.Deployer,
-		fmt.Sprintf("Type of deployment to use: '%s' for Knative Service, '%s' for Kubernetes Deployment, or '%s' for Deployment scaled by KEDA (HTTP or Kafka triggers) ($FUNC_DEPLOYER)", deployers.Knative, deployers.Kubernetes, deployers.Keda))
+		fmt.Sprintf("Type of deployment to use: '%s' for Knative Service, '%s' for Kubernetes Deployment, or '%s' for Deployment scaled by KEDA (HTTP or Kafka triggers). A function with run.kafka and no deployer chosen uses '%s'. ($FUNC_DEPLOYER)", deployers.Knative, deployers.Kubernetes, deployers.Keda, deployers.Keda))
 	cmd.Flags().StringP("registry", "r", cfg.Registry,
 		"Container registry + registry namespace. (ex 'ghcr.io/myuser').  The full image name is automatically determined using this along with function name. ($FUNC_REGISTRY)")
 	cmd.Flags().Bool("registry-insecure", cfg.RegistryInsecure, "Skip TLS certificate verification when communicating in HTTPS with the registry. The value is persisted over consecutive runs ($FUNC_REGISTRY_INSECURE)")
@@ -276,8 +276,10 @@ EXAMPLES
 
 func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 	var (
-		cfg deployConfig
-		f   fn.Function
+		cfg   deployConfig
+		f     fn.Function
+		note  string           // announces a deployer chosen by default; printed once f is valid
+		scale *fn.ScaleOptions // f.Scale before that default, which replaces it rather than changes it
 	)
 
 	// Initialize config first
@@ -314,21 +316,36 @@ func runDeploy(cmd *cobra.Command, newClient ClientFactory) (err error) {
 			return wrapValidateError(err, "deploy")
 		}
 
+		// A function consuming Kafka deploys with keda unless a deployer
+		// was chosen.
+		scale = f.Scale
+		cfg, f, note = defaultKafkaDeployer(cmd, cfg, f)
+
 		// Warn if registry changed but registryInsecure is still true
 		warnRegistryInsecureChange(cmd.OutOrStderr(), cfg.Registry, f)
 
 		// Warn if expose flag is used with deployer where it has no effect
 		warnExposeIgnore(cmd.OutOrStderr(), cfg.Expose, cfg.Deployer)
 
-		// Warn if scale.kpa is set with a deployer that ignores it
-		warnScaleKpaIgnore(cmd.OutOrStderr(), f.Scale, cfg.Deployer)
+		// Warn if scale.kpa is set with a deployer that ignores it; with keda
+		// chosen by default, after the note says so
+		if note == "" {
+			warnScaleKpaIgnore(cmd.OutOrStderr(), f.Scale, cfg.Deployer)
+		}
 
 		if f, err = cfg.Configure(f); err != nil { // Updates f with deploy cfg
 			return
 		}
 	}
 	if err = f.Validate(); err != nil {
+		if note != "" {
+			err = explainKafkaDefault(err, f, scale)
+		}
 		return
+	}
+	if note != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), note)
+		warnScaleKpaIgnore(cmd.OutOrStderr(), f.Scale, f.Deployer)
 	}
 
 	// A Route is an OpenShift-only resource, not compatible with knative deployer.
@@ -1114,4 +1131,74 @@ func gitFunction(cmd *cobra.Command, cfg deployConfig) (f fn.Function, _ deployC
 func flagGiven(cmd *cobra.Command, flag string) bool {
 	env := "FUNC_" + strings.ToUpper(strings.ReplaceAll(flag, "-", "_"))
 	return cmd.Flags().Changed(flag) || os.Getenv(env) != ""
+}
+
+// defaultKafkaDeployer deploys a function consuming Kafka (run.kafka) with the
+// keda deployer when no deployer was chosen. The Kafka runtime sidecar is
+// injected only by the raw and keda deployers, so the knative default rejects
+// run.kafka. Without a scale.keda block of its own the function also gets a
+// kafka trigger, so that it scales on consumer lag: the http trigger keda
+// otherwise defaults to scales on HTTP traffic a consumer never gets, and needs
+// the KEDA HTTP add-on. Both are written to func.yaml with the deploy. A chosen
+// deployer is kept, knative included.
+//
+// It returns the note telling the user, to print once the function is known to
+// be valid, or "" when no default was applied. When the default is what makes
+// the function invalid, explainKafkaDefault says so in the error instead.
+//
+// It is not applied when the cluster deploys the func.yaml of the source
+// repository instead of this one (--remote with build.source.url), as the
+// cluster would not see it.
+func defaultKafkaDeployer(cmd *cobra.Command, cfg deployConfig, f fn.Function) (deployConfig, fn.Function, string) {
+	if f.Run.Kafka == nil || deployerChosen(cmd, f) || (cfg.Remote && cfg.Source != "") {
+		return cfg, f, ""
+	}
+	cfg.Deployer = deployers.Keda
+	note := fmt.Sprintf("Info: run.kafka is set and no deployer was chosen. Deploying with the %s deployer, which needs KEDA installed on the cluster", deployers.Keda)
+	if f.Scale != nil && f.Scale.KEDA != nil {
+		return cfg, f, note + ". deployer: keda is written to func.yaml with the deploy."
+	}
+	scale := fn.ScaleOptions{}
+	if f.Scale != nil {
+		scale = *f.Scale
+	}
+	scale.KEDA = &fn.KEDAScaleOptions{Triggers: []fn.KEDATrigger{{Type: fn.ScalerTypeKafka}}}
+	f.Scale = &scale
+	return cfg, f, note + ". A kafka trigger scales the function on consumer lag. deployer: keda and the trigger, under scale.keda, are written to func.yaml with the deploy."
+}
+
+// explainKafkaDefault adds to err, the error validating f, that the keda
+// deployer was picked for f, when that is among the reasons f is not valid:
+// when f's scale breaks a rule for keda that its scale before the default did
+// not break for the static default deployer. The keda deployer has scale rules
+// of its own, such as scale.max >= 1, which a func.yaml written with no
+// deployer in mind may not meet. Other errors in f do not hide the reason.
+// The raw deployer is suggested only for a function without a scale.keda block
+// of its own, which raw would reject.
+func explainKafkaDefault(err error, f fn.Function, scale *fn.ScaleOptions) error {
+	before := fn.ValidateScale(scale, deployers.Default, f.Run.Kafka)
+	for _, e := range fn.ValidateScale(f.Scale, deployers.Keda, f.Run.Kafka) {
+		if slices.Contains(before, e) {
+			continue
+		}
+		hint := "change func.yaml to suit it"
+		if scale == nil || scale.KEDA == nil {
+			hint += fmt.Sprintf(", or choose the %s deployer", deployers.Kubernetes)
+		}
+		return fmt.Errorf("%w\nThe %s deployer was picked because run.kafka is set and no deployer was chosen: %s",
+			err, deployers.Keda, hint)
+	}
+	return err
+}
+
+// deployerChosen reports whether a deployer was chosen for f rather than left
+// to the static default: with --deployer or FUNC_DEPLOYER, in func.yaml (the
+// deployer requested, or the one it is deployed with), or in the global config.
+func deployerChosen(cmd *cobra.Command, f fn.Function) bool {
+	if flagGiven(cmd, "deployer") || f.Deployer != "" || f.Deploy.Deployer != "" {
+		return true
+	}
+	// Read the file as is: config.NewDefault fills in the static default.
+	global, err := config.Load(config.File())
+	return err == nil && global.Deployer != ""
 }
