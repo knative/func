@@ -365,6 +365,22 @@ func (c invokeConfig) parseExtensions() (map[string]string, error) {
 	return result, nil
 }
 
+// invokeDataAnswer receives the data prompt answer as a string, because
+// survey cannot write a string answer into invokeConfig's []byte Data field.
+type invokeDataAnswer struct {
+	Data string
+}
+
+func invokeDataQuestion(c invokeConfig) *survey.Question {
+	return &survey.Question{
+		Name: "Data",
+		Prompt: &survey.Input{
+			Message: "Data Content",
+			Default: string(c.Data),
+		},
+	}
+}
+
 func (c invokeConfig) prompt() (invokeConfig, error) {
 	var qs []*survey.Question
 
@@ -454,18 +470,12 @@ func (c invokeConfig) prompt() (invokeConfig, error) {
 
 	// If the user did not specify a file for data content, prompt for it
 	if c.File == "" {
-		qs = []*survey.Question{
-			{
-				Name: "Data",
-				Prompt: &survey.Input{
-					Message: "Data Content",
-					Default: string(c.Data),
-				},
-			},
-		}
-		if err := survey.Ask(qs, &c); err != nil {
+		var answer invokeDataAnswer
+		qs := []*survey.Question{invokeDataQuestion(c)}
+		if err := survey.Ask(qs, &answer); err != nil {
 			return c, err
 		}
+		c.Data = []byte(answer.Data)
 	} else {
 		b, err := os.ReadFile(c.File)
 		if err != nil {
